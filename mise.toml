@@ -1,0 +1,4 @@
+[tools]
+node = "latest"
+python = "3.14.3"
+rust = "1.97.1"

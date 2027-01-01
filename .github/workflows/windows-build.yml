@@ -1,0 +1,172 @@
+name: Windows Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build Windows EXE
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.17.1
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Read and verify version
+        id: version
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tauriVersion = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $packageVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $cargoText = Get-Content Cargo.toml -Raw
+          $cargoVersion = [regex]::Match(
+            $cargoText,
+            '(?ms)\[workspace\.package\].*?^version\s*=\s*"([^"]+)"'
+          ).Groups[1].Value
+
+          if (-not $tauriVersion -or $tauriVersion -ne $packageVersion -or $tauriVersion -ne $cargoVersion) {
+            throw "版本不一致：Tauri=$tauriVersion, package.json=$packageVersion, Cargo=$cargoVersion"
+          }
+          if ($env:REF_TYPE -eq "tag" -and $env:REF_NAME -ne "v$tauriVersion") {
+            throw "标签 $($env:REF_NAME) 与项目版本 v$tauriVersion 不一致"
+          }
+
+          "version=$tauriVersion" >> $env:GITHUB_OUTPUT
+          Write-Host "Building version $tauriVersion"
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test frontend
+        run: pnpm test
+
+      - name: Lint frontend
+        run: pnpm lint
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Test Rust workspace
+        run: cargo test --workspace
+
+      - name: Build portable EXE and NSIS installer
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+
+      - name: Build signed updater artifacts
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            throw "缺少 GitHub Actions Secret：TAURI_SIGNING_PRIVATE_KEY"
+          }
+          ./scripts/package-windows.ps1 -Updater
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem dist/windows -File -Filter *.exe
+          if (-not $files) {
+            throw "dist/windows 中没有可发布的 EXE"
+          }
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          $lines | Set-Content dist/windows/checksums-sha256.txt -Encoding utf8NoBOM
+          Get-Content dist/windows/checksums-sha256.txt
+
+      - name: Generate Tauri updater manifest
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          REPOSITORY: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          # 找安装包和签名文件（Tauri 2 用 --bundles nsis 只生成 setup.exe 和 .sig）
+          $installer = Get-ChildItem dist/windows -File -Filter *-setup.exe | Select-Object -First 1
+          $signatureFile = Get-ChildItem dist/windows -File -Filter *-setup.exe.sig | Select-Object -First 1
+          
+          if (-not $installer) { throw "未找到安装包文件 (*-setup.exe)" }
+          if (-not $signatureFile) { throw "未找到签名文件 (*.sig)" }
+          
+          $signature = (Get-Content -LiteralPath $signatureFile.FullName -Raw).Trim()
+          
+          # 更新 manifest 指向 setup.exe（Tauri 2 标准格式）
+          $manifest = [ordered]@{
+            version = $env:RELEASE_VERSION
+            notes = "桌上英雄联盟 $env:TAG_NAME"
+            pub_date = (Get-Date).ToUniversalTime().ToString("o")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $signature
+                url = "https://github.com/$env:REPOSITORY/releases/download/$env:TAG_NAME/$($installer.Name)"
+              }
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 6 | Set-Content dist/windows/latest.json -Encoding utf8NoBOM
+          Write-Host "Generated manifest for installer: $($installer.Name)"
+          Get-Content dist/windows/latest.json
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lol-desktop-windows-v${{ steps.version.outputs.version }}
+          path: dist/windows/*
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+      - name: Publish tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 桌上英雄联盟 ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/windows/*.exe
+            dist/windows/checksums-sha256.txt
+            dist/windows/*.sig
+            dist/windows/latest.json

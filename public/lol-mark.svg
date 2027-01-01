@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">桌上英雄联盟</title>
+  <desc id="desc">由英雄徽记和对局选择标记组成的几何图标</desc>
+  <rect width="256" height="256" rx="52" fill="#102a2e"/>
+  <path d="M128 30 207 75v91l-79 60-79-60V75z" fill="#173e43" stroke="#58d4b4" stroke-width="8" stroke-linejoin="round"/>
+  <path d="m128 55 52 30v61l-52 39-52-39V85z" fill="#58d4b4"/>
+  <path d="m128 74 28 16v33l-28 21-28-21V90z" fill="#102a2e"/>
+  <path d="M128 74v70M100 90l56 33M156 90l-56 33" fill="none" stroke="#e8b85d" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="m119 169 9-14 9 14-9 14z" fill="#e8b85d"/>
+  <circle cx="128" cy="42" r="7" fill="#f4f8f5"/>
+</svg>
