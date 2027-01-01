@@ -1,3 +1,5 @@
+> **分支说明**：当前分支 `zig-v3.2.0` 为 **Zig / Native SDK v3.2.0** 冻结分支；主线（C# / AwAUI v4.0.0）位于 `main` 分支，Rust / Tauri 2 v2.0.0 位于 `rust-v2.0.0` 分支。本项目采用 **AGPL-3.0-only** 许可证（见 [LICENSE](LICENSE)）。
+
 <div align="center">
 
 # 桌上英雄联盟 · Native
@@ -8,7 +10,7 @@
 **不引入 Electron**。
 
 [![平台](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square)](#安装)
-[![版本](https://img.shields.io/badge/version-2.6.0-C89B3C?style=flat-square)](docs/changes/CHANGELOG.md)
+[![版本](https://img.shields.io/badge/version-3.2.0-C89B3C?style=flat-square)](docs/changes/CHANGELOG.md)
 
 </div>
 
@@ -203,3 +205,8 @@ WebView2 用户数据在 `...\Cache\WebView2`，不会在 exe 旁生成运行目
 
 对局录制默认**关闭**，只在你本机打的时候采样，数据只存本机。回放文件（`.rofl`）**不是必需依赖**，
 不会被自动上传或下载。
+
+
+## 许可证
+
+本项目采用 [GNU Affero General Public License v3.0 (AGPL-3.0-only)](LICENSE)。
