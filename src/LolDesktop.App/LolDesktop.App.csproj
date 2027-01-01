@@ -1,0 +1,83 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>LolDesktop</AssemblyName>
+    <RootNamespace>LolDesktop.App</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <!-- Prevent Fluent AwAUI.Controls tag collisions so <Button>/<Select>/<Tabs>/<Switch> resolve to AwA.Arc -->
+    <AwAUIMarkupBuiltInNamespaces>none</AwAUIMarkupBuiltInNamespaces>
+    <DefineConstants Condition="'$(LolDesktopTargetOS)' == 'Windows' or '$(LolDesktopTargetOS)' == 'All'">$(DefineConstants);LOLDESKTOP_WINDOWS</DefineConstants>
+    <DefineConstants Condition="'$(LolDesktopTargetOS)' == 'macOS' or '$(LolDesktopTargetOS)' == 'All'">$(DefineConstants);LOLDESKTOP_MACOS</DefineConstants>
+    <ApplicationIcon Condition="'$(LolDesktopTargetOS)' == 'Windows'">Assets/icon.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AwAUITailwindStylesheet Include="Styles/app.css" />
+    <AwAUIGlobalStylesheet Include="Styles/*.css" Exclude="Styles/app.css" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets/icon.png" LogicalName="LolDesktop.App.Assets.icon.png" />
+    <EmbeddedResource Include="Assets/lol-mark.png" LogicalName="LolDesktop.App.Assets.lol-mark.png" />
+    <EmbeddedResource Include="Assets/map11.png" LogicalName="LolDesktop.App.Assets.map11.png" />
+    <EmbeddedResource Include="Assets/client-league.png" LogicalName="LolDesktop.App.Assets.client-league.png" />
+    <EmbeddedResource Include="Assets/client-riot.png" LogicalName="LolDesktop.App.Assets.client-riot.png" />
+    <EmbeddedResource Include="Assets/client-wegame.png" LogicalName="LolDesktop.App.Assets.client-wegame.png" />
+  </ItemGroup>
+
+  <!-- Embed target RID's e_sqlite3.dll inside LolDesktop.exe for true single-file Windows NativeAOT -->
+  <Target Name="EmbedNativeSqliteForWindowsAot"
+          AfterTargets="ResolvePackageAssets;ResolveReferences"
+          BeforeTargets="AssignTargetPaths;GenerateResources;CoreCompile"
+          Condition="'$(PublishAot)' == 'true' and '$(LolDesktopTargetOS)' == 'Windows'">
+    <ItemGroup>
+      <_NativeSqliteCandidate Remove="@(_NativeSqliteCandidate)" />
+      <_NativeSqliteCandidate Include="@(NativeCopyLocalItems)"
+                              Condition="'%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)' == 'e_sqlite3.dll'" />
+      <_NativeSqliteCandidate Include="@(RuntimeCopyLocalItems)"
+                              Condition="'@(_NativeSqliteCandidate)' == '' and '%(RuntimeCopyLocalItems.Filename)%(RuntimeCopyLocalItems.Extension)' == 'e_sqlite3.dll'" />
+    </ItemGroup>
+    <RemoveDuplicates Inputs="@(_NativeSqliteCandidate)">
+      <Output TaskParameter="Filtered" ItemName="_NativeSqliteUnique" />
+    </RemoveDuplicates>
+    <Error Condition="'@(_NativeSqliteUnique)' == ''"
+           Text="Windows NativeAOT publish requires embedding e_sqlite3.dll for RuntimeIdentifier '$(RuntimeIdentifier)', but no e_sqlite3.dll was found in NativeCopyLocalItems or RuntimeCopyLocalItems." />
+    <Error Condition="@(_NativeSqliteUnique->Count()) &gt; 1"
+           Text="Multiple distinct e_sqlite3.dll candidates found for Windows NativeAOT embedding: @(_NativeSqliteUnique, '; ')" />
+    <ItemGroup>
+      <EmbeddedResource Remove="@(EmbeddedResource)"
+                        Condition="'%(EmbeddedResource.LogicalName)' == 'LolDesktop.App.Native.e_sqlite3.dll'" />
+      <EmbeddedResource Include="@(_NativeSqliteUnique)"
+                        LogicalName="LolDesktop.App.Native.e_sqlite3.dll" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="RemoveExternalNativeSqliteFromPublish"
+          AfterTargets="ComputeFilesToPublish"
+          Condition="'$(PublishAot)' == 'true' and '$(LolDesktopTargetOS)' == 'Windows'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)' == 'e_sqlite3.dll'" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <PackageReference Include="AwAUI.Desktop.App" />
+    <PackageReference Include="AwAUI.Markup" />
+    <PackageReference Include="AwAUI.Tailwind" />
+    <PackageReference Include="AwAUI.Controls" />
+    <PackageReference Include="AwAUI.Icons.Lucide" />
+    <PackageReference Include="AwAUI.Arc" />
+    <PackageReference Include="AwAUI.Arc.Themes.Corners" />
+    <PackageReference Include="AwAUI.Arc.Markdown" />
+    <PackageReference Include="AwAUI.DevTools" Condition="'$(Configuration)' == 'Debug'" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../LolDesktop.Core/LolDesktop.Core.csproj" />
+    <ProjectReference Include="../LolDesktop.Lcu/LolDesktop.Lcu.csproj" />
+    <ProjectReference Include="../LolDesktop.Platform/LolDesktop.Platform.csproj" />
+    <ProjectReference Include="../LolDesktop.Services/LolDesktop.Services.csproj" />
+  </ItemGroup>
+</Project>

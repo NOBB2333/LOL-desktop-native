@@ -1,0 +1,544 @@
+@namespace LolDesktop.App.Shell.Pages
+
+<div class="lol-settings-root">
+    @{
+        _ = State.StateRev.Value;
+        _ = _rev.Value;
+        string tab = _tab.Value;
+        AppConfig cfg = State.Config;
+        string saveState = _saveState.Value;
+        string saveText = saveState switch
+        {
+            "saving" => "保存中…",
+            "error" => string.IsNullOrEmpty(_saveError.Value) ? "保存失败" : $"保存失败：{_saveError.Value}",
+            _ => string.IsNullOrEmpty(_lastSavedAt.Value) ? "已自动保存" : $"已自动保存 · {_lastSavedAt.Value}"
+        };
+        string? copiedPathKey = _copiedPathKey.Value;
+        int enabledTagCount = _tagMeta.Count(m => m.Get(cfg.PlayerTags));
+        string activeTitle = _navTabs.FirstOrDefault(n => n.Id == tab)?.Title ?? _navTabs[^1].Title;
+    }
+
+    <div class="lol-set-nav">
+        @foreach (var nav in _navTabs)
+        {
+            string navId = nav.Id;
+            string navSub = nav.DynamicSubtitle?.Invoke() ?? nav.Subtitle;
+            <div @key="@($"set-nav-{navId}")" class="@NavCls(tab == navId)" @onclick="@(() => _tab.Value = navId)">
+                <text class="lol-h3">@nav.Title</text>
+                <text class="lol-caption">@navSub</text>
+            </div>
+        }
+    </div>
+
+    <div class="lol-col lol-grow min-w-0 min-h-0 overflow-hidden gap-0">
+        <!-- Pinned Save Status Topbar -->
+        <div class="lol-topbar">
+            <div class="lol-topbar-left">
+                <text class="lol-topbar-title">@activeTitle</text>
+                <text class="lol-caption">修改即时自动保存</text>
+            </div>
+            <div class="lol-topbar-right">
+                <div class="@(saveState == "error" ? "lol-pill lol-pill-red" : saveState == "saving" ? "lol-pill lol-pill-amber" : "lol-pill lol-pill-win")">
+                    <Icon Document="@(saveState == "error" ? ArcIcons.CircleAlert : saveState == "saving" ? ArcIcons.LoaderCircle : ArcIcons.CircleCheck)" Size="13px" />
+                    <text>@saveText</text>
+                </div>
+                <div class="lol-tag"><text class="lol-mono">v@(DomainConstants.AppVersion)</text></div>
+            </div>
+        </div>
+
+        <div class="lol-set-body">
+            <div class="lol-set-container">
+                @if (tab == "data")
+                {
+                    <div class="lol-set-section">
+                        <text class="lol-h1">数据源与模式</text>
+                        <SegmentedControl Size="ControlSize.Small"
+                                          Options="@_modeOptions"
+                                          Value="@(State.CurrentMode.Value == DataMode.Fixture ? "fixture" : "live")"
+                                          ValueChanged="@(v => State.SwitchMode(v == "fixture" ? DataMode.Fixture : DataMode.Live))" />
+                        <div class="lol-row-between gap-4">
+                            <text class="lol-caption lol-nowrap shrink-0">请求超时（1–30 秒）</text>
+                            <NumberField Value="@((double)cfg.Providers.RequestTimeoutSeconds)" Min="1" Max="30" Step="1" Size="ControlSize.Small" Class="w-36 shrink-0"
+                                         ValueChanged="@(v => Save(c => c.Providers.RequestTimeoutSeconds = Math.Clamp((int)Math.Round(v), 1, 30)))" />
+                        </div>
+                        <div class="lol-row-between gap-4">
+                            <text class="lol-caption lol-nowrap shrink-0">OP.GG 缓存时长（分钟）</text>
+                            <NumberField Value="@((double)cfg.Providers.CacheTtlMinutes)" Min="1" Max="10080" Step="10" Size="ControlSize.Small" Class="w-36 shrink-0"
+                                         ValueChanged="@(v => Save(c => c.Providers.CacheTtlMinutes = Math.Clamp((int)Math.Round(v), 1, 10080)))" />
+                        </div>
+                        <div class="lol-col-tight">
+                            <Switch Label="隐藏未完成 / 训练 / 自定义对局"
+                                    Checked="@cfg.Providers.HideUnfinishedMatches"
+                                    CheckedChanged="@(v => Save(c => c.Providers.HideUnfinishedMatches = v))" />
+                            <text class="lol-caption pl-1">默认关闭（展示全部对局记录）；开启后在战绩页与首页统计中自动过滤重开、训练营与自定义对局。</text>
+                        </div>
+                        <Switch Label="仅统计排位战绩（单双 / 灵活）"
+                                Checked="@cfg.Providers.RankedOnly"
+                                CheckedChanged="@(v => Save(c => c.Providers.RankedOnly = v))" />
+                        <Switch Label="对局结束后清空上一局面板"
+                                Checked="@cfg.Providers.ClearLobbyAfterGame"
+                                CheckedChanged="@(v => Save(c => c.Providers.ClearLobbyAfterGame = v))" />
+                        <Switch Label="房间 / 匹配阶段也查询队友资料"
+                                Checked="@cfg.Providers.LobbyRoster"
+                                CheckedChanged="@(v => Save(c => c.Providers.LobbyRoster = v))" />
+                    </div>
+
+                    <div class="lol-set-section">
+                        <text class="lol-h1">本机对局录制（默认关闭）</text>
+                        <text class="lol-caption">只采集本机 Live Client Data (127.0.0.1:2999)，数据只存本机 SQLite，最多保留最近 3 局。</text>
+                        <Switch Label="启用本机对局录制"
+                                Checked="@cfg.Providers.Recording.Enabled"
+                                CheckedChanged="@(v => Save(c => c.Providers.Recording.Enabled = v))" />
+                        @if (cfg.Providers.Recording.Enabled)
+                        {
+                            <div class="lol-row-between gap-4">
+                                <text class="lol-caption lol-nowrap shrink-0">采样间隔（5–120 秒）</text>
+                                <NumberField Value="@((double)cfg.Providers.Recording.IntervalSeconds)" Min="5" Max="120" Step="5" Size="ControlSize.Small" Class="w-36 shrink-0"
+                                             ValueChanged="@(v => Save(c => c.Providers.Recording.IntervalSeconds = AppConfigDefaults.ClampRecordingInterval((int)Math.Round(v))))" />
+                            </div>
+                            <div class="lol-row-between gap-4">
+                                <text class="lol-caption lol-nowrap shrink-0">保留期（0 = 永久保留，默认 30 天）</text>
+                                <Select Size="ControlSize.Small" Class="w-40 shrink-0"
+                                        Options="@_retentionOptions"
+                                        Value="@cfg.Providers.Recording.EffectiveRetentionDays.ToString()"
+                                        ValueChanged="@(v => { if (int.TryParse(v, out int days)) Save(c => c.Providers.Recording.RetentionDays = days); })" />
+                            </div>
+                        }
+                    </div>
+
+                    <div class="lol-set-section">
+                        <text class="lol-h2">数据路径</text>
+                        <div class="lol-col gap-1.5">
+                            @foreach (var pathRow in _dataPaths)
+                            {
+                                string pathKey = pathRow.Key;
+                                string pathVal = pathRow.Get(State);
+                                bool isCopied = copiedPathKey == pathKey;
+                                <div @key="@($"path-{pathKey}")" class="lol-row-between lol-panel-muted py-2 px-3 gap-3">
+                                    <div class="lol-row min-w-0 lol-grow">
+                                        <text class="lol-caption lol-nowrap shrink-0">@pathRow.Label</text>
+                                        <text class="lol-caption lol-mono lol-truncate min-w-0 lol-grow">@pathVal</text>
+                                    </div>
+                                    <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(ev => CopyPath(pathKey, pathVal))">
+                                        <Icon Document="@(isCopied ? ArcIcons.Check : ArcIcons.Copy)" Size="12px" />
+                                        <text>@(isCopied ? "已复制" : "复制")</text>
+                                    </Button>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+                else if (tab == "appearance")
+                {
+                    <div class="lol-set-section">
+                        <text class="lol-h1">外观与主题</text>
+                        <SegmentedControl Size="ControlSize.Small"
+                                          Options="@_paletteOptions"
+                                          Value="@cfg.Appearance.Theme"
+                                          ValueChanged="@(v => Save(c => c.Appearance.Theme = v))" />
+                        <Switch Label="深色模式（已优化 WCAG AA 对比度）"
+                                Checked="@(cfg.Appearance.ColorMode == "dark")"
+                                CheckedChanged="@(v => Save(c => c.Appearance.ColorMode = v ? "dark" : "light"))" />
+                        <Switch Label="紧凑密度"
+                                Checked="@cfg.Appearance.Compact"
+                                CheckedChanged="@(v => Save(c => c.Appearance.Compact = v))" />
+                        <Switch Label="收起左侧导航栏"
+                                Checked="@State.RailCollapsed.Value"
+                                CheckedChanged="@(v => State.SetRailCollapsed(v))" />
+                    </div>
+                }
+                else if (tab == "tags")
+                {
+                    <div class="lol-set-section">
+                        <div class="lol-row-between flex-wrap gap-2">
+                            <div class="lol-col-tight">
+                                <div class="lol-row-tight flex-wrap">
+                                    <text class="lol-h1">玩家卡片标签</text>
+                                    <div class="lol-tag lol-tag-accent"><text>已开启 @enabledTagCount / @_tagMeta.Length</text></div>
+                                </div>
+                                <text class="lol-caption">控制对局工作台与玩家抽屉上展示哪些自动分析标签，按 4 个维度分组管理。</text>
+                            </div>
+                            <div class="lol-row-wrap">
+                                <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => SetAllTagFlags(true))">
+                                    <text>全部开启</text>
+                                </Button>
+                                <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => SetAllTagFlags(false))">
+                                    <text>全部关闭</text>
+                                </Button>
+                                <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => ResetTagFlagsToDefault())">
+                                    <text>恢复默认</text>
+                                </Button>
+                                <Button Variant="ButtonVariant.Secondary"
+                                        Size="ControlSize.Small"
+                                        Disabled="@_ioBusy.Value"
+                                        OnClick="@(e => _ = ExportTagsAsync())">
+                                    <Icon Document="@ArcIcons.Download" Size="13px" />
+                                    <text>导出 JSON</text>
+                                </Button>
+                                <Button Variant="ButtonVariant.Secondary"
+                                        Size="ControlSize.Small"
+                                        Disabled="@_ioBusy.Value"
+                                        OnClick="@(e => _ = ImportTagsAsync())">
+                                    <Icon Document="@ArcIcons.Upload" Size="13px" />
+                                    <text>导入 JSON</text>
+                                </Button>
+                            </div>
+                        </div>
+
+                        @if (!string.IsNullOrEmpty(_tagIoStatus.Value))
+                        {
+                            <div class="@(_tagIoError.Value ? "lol-banner-amber" : "lol-panel-muted")">
+                                <text class="lol-caption">@_tagIoStatus.Value</text>
+                            </div>
+                        }
+
+                        <div class="lol-col gap-4">
+                            @foreach (var cat in _tagCategories)
+                            {
+                                string catId = cat.Id;
+                                var catItems = _tagMeta.Where(m => m.CategoryId == catId).ToList();
+                                int catOn = catItems.Count(m => m.Get(cfg.PlayerTags));
+
+                                <div @key="@($"tagcat-{catId}")" class="lol-col gap-2">
+                                    <div class="lol-row-between flex-wrap">
+                                        <div class="lol-row-tight">
+                                            <text class="lol-h2">@cat.Title</text>
+                                            <div class="lol-tag"><text>@catOn / @catItems.Count</text></div>
+                                        </div>
+                                        <text class="lol-caption">@cat.Subtitle</text>
+                                    </div>
+                                    <div class="lol-tag-grid">
+                                        @foreach (var meta in catItems)
+                                        {
+                                            string key = meta.Key;
+                                            string label = _tagLabelsByKey.TryGetValue(key, out string? lbl) ? lbl : key;
+                                            var setter = meta.Set;
+                                            <div @key="@($"tag-{key}")" class="lol-panel-muted gap-1 py-2 px-3">
+                                                <Switch Label="@label"
+                                                        Checked="@meta.Get(cfg.PlayerTags)"
+                                                        CheckedChanged="@(v => Save(c => setter(c.PlayerTags, v)))" />
+                                                <text class="lol-caption pl-1">@meta.Description</text>
+                                            </div>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+                else if (tab == "connection")
+                {
+                    <div class="lol-set-section">
+                        <text class="lol-h1">客户端连接方式</text>
+                        <div class="lol-panel gap-2">
+                            <div class="lol-row-between flex-wrap gap-2">
+                                <div class="lol-row-tight">
+                                    <Icon Document="@ArcIcons.Shield" Size="14px" />
+                                    <text class="lol-h2">本机直连（LCU）</text>
+                                    <div class="lol-tag lol-tag-positive"><text>当前使用</text></div>
+                                </div>
+                                <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.Client)">
+                                    <text>前往客户端与连接 →</text>
+                                </Button>
+                            </div>
+                            <text class="lol-caption">通过 lockfile 与 Win32 进程命令行发现本机英雄联盟客户端，保持只读 HTTPS 长连接与 WebSocket 实时事件流，不注入、不读取内存、不修改任何客户端文件。</text>
+                            @if (string.Equals(cfg.Connection.Kind, "ssh", StringComparison.OrdinalIgnoreCase))
+                            {
+                                <div class="lol-banner-amber">
+                                    <text class="lol-caption lol-amber lol-grow">检测到旧配置中记录为 SSH 模式；当前版本仅支持本机直连。</text>
+                                    <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => Save(c => c.Connection.Kind = "local"))">
+                                        <text>更新为本机直连</text>
+                                    </Button>
+                                </div>
+                            }
+                        </div>
+
+                        <div class="lol-panel-muted gap-1.5">
+                            <div class="lol-row-tight flex-wrap">
+                                <text class="lol-h3">SSH 远程隧道</text>
+                                <div class="lol-tag"><text>路线图规划</text></div>
+                            </div>
+                            <text class="lol-caption">后续版本计划支持通过加密 SSH 端口转发连接另一台设备上的 LCU 客户端，当前版本暂未开放配置。</text>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="lol-set-section">
+                        <text class="lol-h1">关于与更新</text>
+                        <text class="lol-caption">桌上英雄联盟 · AwAUI 原生重构版（.NET 11 / C# 15 / AwAUI 0.3.32 + AwA.Arc 0.3.11）。仅使用官方只读本地接口，不读内存、不注入、不修改客户端文件。</text>
+                        <UpdateCheckCard Backend="@State.Backend" />
+                        <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(e => _ = AppHost.OpenUriAsync(DomainConstants.ProjectUrl))">
+                            <Icon Document="@ArcIcons.ExternalLink" Size="13px" />
+                            <text>打开 GitHub 仓库</text>
+                        </Button>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    public AppState State { get; set; } = null!;
+
+    private sealed record SettingsNavTab(string Id, string Title, string Subtitle, Func<string>? DynamicSubtitle = null);
+    private sealed record DataPathRow(string Key, string Label, Func<AppState, string> Get);
+    private sealed record TagCategory(string Id, string Title, string Subtitle);
+    private sealed record TagSettingMeta(string Key, string CategoryId, string Description, Func<PlayerTagSettings, bool> Get, Action<PlayerTagSettings, bool> Set);
+
+    private readonly State<string> _tab = new("data");
+    private readonly State<string> _saveState = new("saved");
+    private readonly State<string> _saveError = new("");
+    private readonly State<string> _lastSavedAt = new("");
+    private readonly State<string?> _copiedPathKey = new((string?)null);
+    private readonly State<bool> _ioBusy = new(false);
+    private readonly State<string?> _tagIoStatus = new((string?)null);
+    private readonly State<bool> _tagIoError = new(false);
+    private readonly State<int> _rev = new(0);
+
+    private CancellationTokenSource? _copyCts;
+    private bool _unmounted;
+
+    private static readonly SettingsNavTab[] _navTabs =
+    [
+        new("data", "数据与录制", "模式 · 缓存 · 本机录制"),
+        new("appearance", "外观与主题", "配色 · 深浅 · 紧凑度"),
+        new("tags", "玩家标签", "", () => $"{PlayerTagEngine.SettingItems.Count} 项开关 · 导入导出"),
+        new("connection", "连接设置", "本机直连 · 隧道规划"),
+        new("about", "关于与更新", "", () => $"v{DomainConstants.AppVersion} · 检查更新")
+    ];
+
+    private static readonly DataPathRow[] _dataPaths =
+    [
+        new("appdata", "数据目录", s => s.Paths.AppDataPath),
+        new("config", "配置文件", s => s.Paths.ConfigPath),
+        new("db", "SQLite", s => s.Paths.DatabasePath)
+    ];
+
+    private static readonly List<SegmentedOption> _modeOptions = [new("live", "实时 LCU"), new("fixture", "演示预览")];
+    private static readonly List<SegmentedOption> _paletteOptions = [new("mint", "薄荷"), new("paper", "纸张"), new("night", "夜航")];
+    private static readonly List<SelectOption> _retentionOptions =
+        AppConfigDefaults.RecordingRetentionOptions.Select(o => new SelectOption(o.Days.ToString(), o.Label)).ToList();
+
+    private static readonly IReadOnlyList<TagCategory> _tagCategories =
+    [
+        new("identity", "身份与关系", "标识当前账号、本地备注、开黑小队与历史相遇"),
+        new("form", "状态与表现", "衡量连胜连败、极高胜率车队与综合高光表现"),
+        new("metrics", "对局数据指标", "场均单杀、输出承伤占比、经济、补刀、视野与 Akari 分"),
+        new("special", "特殊识别", "辅助识别闪现键位异常、被抓倾向与问号信号习惯")
+    ];
+
+    private static readonly TagSettingMeta[] _tagMeta =
+    [
+        // identity
+        new(nameof(PlayerTagSettings.ShowSelfTag), "identity", "在对局卡片中标识你当前的登录账号。", s => s.ShowSelfTag, (s, v) => s.ShowSelfTag = v),
+        new(nameof(PlayerTagSettings.ShowTaggedTag), "identity", "显示你在本机保存的玩家备注标签数量。", s => s.ShowTaggedTag, (s, v) => s.ShowTaggedTag = v),
+        new(nameof(PlayerTagSettings.ShowPremadeTeamTag), "identity", "自动识别同队开黑成员并用 A–L 颜色徽标分组。", s => s.ShowPremadeTeamTag, (s, v) => s.ShowPremadeTeamTag = v),
+        new(nameof(PlayerTagSettings.ShowMetTag), "identity", "匹配本地历史对局记录，标注曾同队或对线的玩家。", s => s.ShowMetTag, (s, v) => s.ShowMetTag = v),
+        new(nameof(PlayerTagSettings.ShowPrivacyTag), "identity", "对方隐藏战绩生涯时显示隐私提示标签。", s => s.ShowPrivacyTag, (s, v) => s.ShowPrivacyTag = v),
+        // form
+        new(nameof(PlayerTagSettings.ShowWinningStreakTag), "form", "近期达到 3 连胜及以上时高亮火热状态。", s => s.ShowWinningStreakTag, (s, v) => s.ShowWinningStreakTag = v),
+        new(nameof(PlayerTagSettings.ShowLosingStreakTag), "form", "近期达到 3 连败及以上时提示状态偏低。", s => s.ShowLosingStreakTag, (s, v) => s.ShowLosingStreakTag = v),
+        new(nameof(PlayerTagSettings.ShowGreatPerformanceTag), "form", "基于 Akari 综合评分标注「优异」或「通天代」。", s => s.ShowGreatPerformanceTag, (s, v) => s.ShowGreatPerformanceTag = v),
+        new(nameof(PlayerTagSettings.ShowWinRateTeamTag), "form", "样本达到 16 局且胜率 ≥85% 时提示极高胜率。", s => s.ShowWinRateTeamTag, (s, v) => s.ShowWinRateTeamTag = v),
+        // metrics
+        new(nameof(PlayerTagSettings.ShowSoloKillsTag), "metrics", "展示样本对局中的场均单杀次数。", s => s.ShowSoloKillsTag, (s, v) => s.ShowSoloKillsTag = v),
+        new(nameof(PlayerTagSettings.ShowAverageKillDamageEfficiencyTag), "metrics", "对比击杀与伤害占比，标注「K 头」或「打工」。", s => s.ShowAverageKillDamageEfficiencyTag, (s, v) => s.ShowAverageKillDamageEfficiencyTag = v),
+        new(nameof(PlayerTagSettings.ShowAverageTeamDamageTag), "metrics", "显示场均对英雄伤害占全队的百分比。", s => s.ShowAverageTeamDamageTag, (s, v) => s.ShowAverageTeamDamageTag = v),
+        new(nameof(PlayerTagSettings.ShowAverageTeamDamageTakenTag), "metrics", "显示场均承受伤害占全队的百分比。", s => s.ShowAverageTeamDamageTakenTag, (s, v) => s.ShowAverageTeamDamageTakenTag = v),
+        new(nameof(PlayerTagSettings.ShowAverageTeamGoldTag), "metrics", "显示场均经济占全队的百分比。", s => s.ShowAverageTeamGoldTag, (s, v) => s.ShowAverageTeamGoldTag = v),
+        new(nameof(PlayerTagSettings.ShowAverageCsPerMinuteTag), "metrics", "显示场均每分钟补刀速度。", s => s.ShowAverageCsPerMinuteTag, (s, v) => s.ShowAverageCsPerMinuteTag = v),
+        new(nameof(PlayerTagSettings.ShowAverageDamageGoldEfficiencyTag), "metrics", "显示输出除以经济的伤转率。", s => s.ShowAverageDamageGoldEfficiencyTag, (s, v) => s.ShowAverageDamageGoldEfficiencyTag = v),
+        new(nameof(PlayerTagSettings.ShowAverageVisionScoreTag), "metrics", "显示场均视野得分。", s => s.ShowAverageVisionScoreTag, (s, v) => s.ShowAverageVisionScoreTag = v),
+        new(nameof(PlayerTagSettings.ShowAkariScoreTag), "metrics", "显示 Akari 综合评分（满分 17 分）。", s => s.ShowAkariScoreTag, (s, v) => s.ShowAkariScoreTag = v),
+        // special
+        new(nameof(PlayerTagSettings.ShowSuspiciousFlashPositionTag), "special", "近期 D/F 闪现按键位置不一致时给出提示。", s => s.ShowSuspiciousFlashPositionTag, (s, v) => s.ShowSuspiciousFlashPositionTag = v),
+        new(nameof(PlayerTagSettings.ShowEasyGankTag), "special", "统计非打野位 15 分钟前被敌方打野击杀频率。", s => s.ShowEasyGankTag, (s, v) => s.ShowEasyGankTag = v),
+        new(nameof(PlayerTagSettings.ShowAverageEnemyMissingPingsTag), "special", "显示场均发出「敌人消失」问号信号次数。", s => s.ShowAverageEnemyMissingPingsTag, (s, v) => s.ShowAverageEnemyMissingPingsTag = v),
+        new(nameof(PlayerTagSettings.ShowSurrenderRateTag), "special", "样本达到 5 局且投降率 ≥30% 时提示易投降倾向。", s => s.ShowSurrenderRateTag, (s, v) => s.ShowSurrenderRateTag = v)
+    ];
+
+    private static readonly IReadOnlyDictionary<string, string> _tagLabelsByKey =
+        PlayerTagEngine.SettingItems.ToDictionary(it => it.Key, it => it.Label, StringComparer.Ordinal);
+
+    protected override void OnMount() => _unmounted = false;
+
+    protected override void OnUnmount()
+    {
+        _unmounted = true;
+        _copyCts?.Cancel();
+        _copyCts?.Dispose();
+        _copyCts = null;
+    }
+
+    private static string NavCls(bool active) => active ? "lol-set-nav-item lol-set-nav-active" : "lol-set-nav-item";
+
+    private void Save(Action<AppConfig> mutate)
+    {
+        _saveState.Value = "saving";
+        _saveError.Value = "";
+        try
+        {
+            AppConfig cfg = State.Config;
+            mutate(cfg);
+            State.SaveConfig(cfg);
+            _lastSavedAt.Value = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+            _saveState.Value = "saved";
+        }
+        catch (Exception ex)
+        {
+            _saveError.Value = ex.Message;
+            _saveState.Value = "error";
+            AppHost.Toast("保存设置失败", ex.Message, ToastTone.Warning);
+        }
+        _rev.Value++;
+    }
+
+    private void CopyPath(string key, string path)
+    {
+        _ = AppHost.CopyTextAsync(path);
+        _copiedPathKey.Value = key;
+        _rev.Value++;
+
+        _copyCts?.Cancel();
+        _copyCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _copyCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(1800, cts.Token).ConfigureAwait(false);
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted || cts.IsCancellationRequested) return;
+                    if (_copiedPathKey.Peek() == key) _copiedPathKey.Value = null;
+                    _rev.Value++;
+                });
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
+    private void SetAllTagFlags(bool enabled)
+    {
+        Save(c =>
+        {
+            foreach (var meta in _tagMeta)
+                meta.Set(c.PlayerTags, enabled);
+        });
+    }
+
+    private void ResetTagFlagsToDefault()
+    {
+        var defaults = new PlayerTagSettings();
+        Save(c => c.PlayerTags = defaults);
+    }
+
+    private async Task ExportTagsAsync()
+    {
+        if (_ioBusy.Peek()) return;
+        _ioBusy.Value = true;
+        try
+        {
+            string? targetPath = await AppHost.PickSaveFileAsync("导出玩家标记 JSON", "lol-desktop-tagged-players.json", "json").ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(targetPath)) return;
+
+            string json = State.Backend.ExportPlayerTagsJson();
+            await File.WriteAllTextAsync(targetPath, json, System.Text.Encoding.UTF8).ConfigureAwait(false);
+            string fileName = Path.GetFileName(targetPath);
+            UiDispatcher.Post(() =>
+            {
+                _tagIoError.Value = false;
+                _tagIoStatus.Value = $"已导出玩家备注至 {fileName}";
+            });
+            AppHost.Toast("导出成功", targetPath, ToastTone.Success);
+        }
+        catch (Exception ex)
+        {
+            UiDispatcher.Post(() =>
+            {
+                _tagIoError.Value = true;
+                _tagIoStatus.Value = $"导出失败：{ex.Message}";
+            });
+            AppHost.Toast("导出失败", ex.Message, ToastTone.Warning);
+        }
+        finally
+        {
+            UiDispatcher.Post(() => _ioBusy.Value = false);
+        }
+    }
+
+    private async Task ImportTagsAsync()
+    {
+        if (_ioBusy.Peek()) return;
+        var files = AppHost.Platform?.Files;
+        if (files is not { IsSupported: true })
+        {
+            AppHost.Toast("导入不可用", "当前平台不支持文件选择对话框", ToastTone.Warning);
+            return;
+        }
+
+        _ioBusy.Value = true;
+        try
+        {
+            var jsonType = new AwAUI.Platform.FilePickerFileType("JSON 文件");
+            jsonType.Patterns.Add("*.json");
+            jsonType.MimeTypes.Add("application/json");
+            var opts = new AwAUI.Platform.FilePickerOptions
+            {
+                Title = "导入玩家标记 JSON",
+                AllowMultiple = false,
+                DefaultExtension = "json",
+                Owner = AppHost.Host?.Window
+            };
+            opts.FileTypes.Add(jsonType);
+            var picked = await files.PickFilesAsync(opts).ConfigureAwait(false);
+            if (!picked.IsOk || picked.Value is not { Count: > 0 } list) return;
+
+            string json;
+            await using (var stream = await list[0].OpenReadAsync().ConfigureAwait(false))
+            using (var reader = new StreamReader(stream, System.Text.Encoding.UTF8))
+            {
+                json = await reader.ReadToEndAsync().ConfigureAwait(false);
+            }
+
+            TagImportResult res = State.Backend.ImportPlayerTagsJson(json);
+            if (res.Ok)
+            {
+                string msg = $"导入 {res.Entries.Count} 位玩家备注";
+                UiDispatcher.Post(() =>
+                {
+                    _tagIoError.Value = false;
+                    _tagIoStatus.Value = msg;
+                    State.StateRev.Value++;
+                });
+                AppHost.Toast("导入成功", msg, ToastTone.Success);
+            }
+            else
+            {
+                string err = res.Error ?? "文件格式校验未通过";
+                UiDispatcher.Post(() =>
+                {
+                    _tagIoError.Value = true;
+                    _tagIoStatus.Value = $"导入失败：{err}";
+                });
+                AppHost.Toast("导入失败", err, ToastTone.Warning);
+            }
+        }
+        catch (Exception ex)
+        {
+            UiDispatcher.Post(() =>
+            {
+                _tagIoError.Value = true;
+                _tagIoStatus.Value = $"导入失败：{ex.Message}";
+            });
+            AppHost.Toast("导入失败", ex.Message, ToastTone.Warning);
+        }
+        finally
+        {
+            UiDispatcher.Post(() => _ioBusy.Value = false);
+        }
+    }
+}

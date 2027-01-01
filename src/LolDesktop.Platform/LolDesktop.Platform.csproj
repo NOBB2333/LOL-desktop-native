@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants Condition="'$(LolDesktopTargetOS)' == 'Windows' or '$(LolDesktopTargetOS)' == 'All'">$(DefineConstants);LOLDESKTOP_WINDOWS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LolDesktop.Core/LolDesktop.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="Windows/**" Condition="'$(LolDesktopTargetOS)' != 'Windows' and '$(LolDesktopTargetOS)' != 'All'" />
+  </ItemGroup>
+</Project>

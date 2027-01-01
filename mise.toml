@@ -1,3 +1,8 @@
 [tools]
-node = "latest"
-zig = "0.16"
+dotnet = "11"
+"github:Jake-Shadle/xwin" = "0.10.0"
+"conda:lld" = "23.1.7"
+
+[tasks.pack]
+description = "Package standalone single-file NativeAOT Windows executable"
+run = "pwsh -NoProfile -File scripts/package-release.ps1"

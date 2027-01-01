@@ -1,0 +1,507 @@
+@namespace LolDesktop.App.Shell.Pages
+
+<div class="lol-page">
+    @{
+        _ = State.StateRev.Value;
+        _ = _rev.Value;
+        EnsureLoaded();
+        DashboardSnapshot? snap = _snapshot.Value;
+        ConnectionState conn = snap?.Connection ?? State.Connection.Value;
+        var matches = snap?.RecentMatches ?? [];
+        var completed = matches
+            .Where(m => !m.IsUnfinished && m.DurationMinutes > 0 && m.Result is not ("未完成" or "待定"))
+            .ToList();
+
+        var encounters = snap?.RecentEncounters ?? [];
+        var rels = EncounterEngine.AggregateRelationships(encounters).Take(6).ToList();
+
+        var commonChamps = completed
+            .GroupBy(m => m.ChampionId)
+            .Select(g => new ChampionUsage(
+                g.Key,
+                g.First().ChampionName,
+                g.Count(),
+                g.Count(x => x.Result == "胜利"),
+                g.Count() > 0 ? g.Count(x => x.Result == "胜利") / (double)g.Count() : 0))
+            .OrderByDescending(c => c.Games)
+            .ThenByDescending(c => c.Wins)
+            .Take(3)
+            .ToList();
+
+        DataStatus? sampleStatus = matches.FirstOrDefault()?.DataStatus;
+        string sourceLabel = State.CurrentMode.Value == DataMode.Fixture
+            ? "演示预览"
+            : sampleStatus?.Source switch
+            {
+                "lcu" => "客户端实时",
+                "sgp" => "服务器战绩",
+                string s when s.Contains("sqlite", StringComparison.OrdinalIgnoreCase) || s == "cache" => "本地缓存",
+                _ => conn.Status == ConnectionStatus.Connected ? "已连接客户端" : "未连接"
+            };
+        bool isStale = sampleStatus?.IsStale == true;
+        CnPatchNote? patchNote = _patchNote.Value;
+        string currentNormRegion = FormatUtils.NormalizePlatformId(conn.PlatformId);
+        bool regionOpen = _regionPopoverOpen.Value;
+        HiddenMmrEstimate? mmr = snap?.HiddenMmr;
+    }
+
+    <ScrollPane Class="lol-scroll">
+        <div class="lol-page-pad">
+            <!-- Header -->
+            <div class="lol-page-hero">
+                <div class="lol-col-tight min-w-0 lol-grow">
+                    <div class="lol-row-wrap">
+                        <text class="lol-h1">账号工作台</text>
+                        <div class="@(isStale ? "lol-pill lol-pill-amber" : State.CurrentMode.Value == DataMode.Fixture ? "lol-pill lol-pill-accent" : conn.Status == ConnectionStatus.Connected ? "lol-pill lol-pill-win" : "lol-pill")">
+                            <text>@sourceLabel@(isStale ? " · 缓存" : "")</text>
+                        </div>
+                    </div>
+                    <text class="lol-caption">@(State.CurrentMode.Value == DataMode.Fixture ? "确定性演示数据 · 可在客户端页切换边界开关" : conn.Status == ConnectionStatus.Connected ? $"已连接本机客户端 · {FormatUtils.RegionLabel(conn.PlatformId)}" : "客户端未连接 · 仍可浏览演示预览或一键启动客户端")</text>
+                </div>
+                <div class="lol-row-wrap shrink-0">
+                    <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" Disabled="@_loading.Value" OnClick="@(_ => Reload())">
+                        <Icon Document="@ArcIcons.RefreshCw" Size="13px" />
+                        <text>@(_loading.Value ? "刷新中…" : "刷新")</text>
+                    </Button>
+                    <Button Variant="ButtonVariant.Primary" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.Live)">
+                        <Icon Document="@ArcIcons.Zap" Size="13px" />
+                        <text>进入对局工作台</text>
+                    </Button>
+                </div>
+            </div>
+
+            <!-- Compact System Status Strip -->
+            <div class="lol-panel-muted py-1.5 px-3">
+                <div class="lol-row-between flex-wrap">
+                    <div class="lol-row-wrap">
+                        <div class="lol-row-tight">
+                            <StatusDot Tone="@(State.CurrentMode.Value == DataMode.Fixture ? StatusDotTone.Warning : conn.Status == ConnectionStatus.Connected ? StatusDotTone.Success : conn.Status == ConnectionStatus.Error ? StatusDotTone.Danger : StatusDotTone.Neutral)"
+                                       Size="StatusDotSize.Sm"
+                                       ShowLabel="false" />
+                            <text class="lol-caption font-semibold">@FormatUtils.ConnectionStatusLabel(conn.Status)</text>
+                        </div>
+                        <text class="lol-caption">· 数据源：@sourceLabel</text>
+                        <text class="lol-caption lol-mono">· 缓存对局 @matches.Count 局</text>
+                        <text class="lol-caption lol-mono">· 缓存英雄 @(snap?.CachedChampions ?? 0) 位</text>
+                        <text class="lol-caption lol-mono">· 版本 @(snap?.Patch ?? "—")</text>
+                    </div>
+                    <div class="lol-row-tight shrink-0">
+                        <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.Client)">
+                            <text>连接详情</text>
+                        </Button>
+                        <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.Live)">
+                            <text>对局工作台 →</text>
+                        </Button>
+                    </div>
+                </div>
+            </div>
+
+            @if (_loading.Value && snap is null)
+            {
+                <div class="lol-panel">
+                    <EmptyStateView Title="正在加载账号概况" Description="正在读取近期战绩、隐藏分估算与国服版本公告…" />
+                </div>
+            }
+
+            <!-- Hero Grid: Account + KPI | Rank + Hidden MMR -->
+            <div class="lol-kpi-grid-2">
+                <div class="lol-panel">
+                    <div class="lol-row">
+                        <AssetIcon Backend="@State.Backend"
+                                   Kind="profile"
+                                   AssetId="@(conn.ProfileIconId ?? DomainConstants.DefaultProfileIconId)"
+                                   Label="@conn.DisplayName"
+                                   Size="xl"
+                                   Round="true" />
+                        <div class="lol-col-tight lol-grow min-w-0">
+                            <div class="lol-row-tight min-w-0">
+                                <text class="lol-h1 lol-truncate">@conn.RiotId</text>
+                                <div class="lol-pill"><text class="lol-mono">Lv.@(conn.SummonerLevel?.ToString() ?? "—")</text></div>
+                            </div>
+                            <text class="lol-caption">@FormatUtils.RegionLabel(conn.PlatformId) · @FormatUtils.PresenceLabel(conn.Presence, State.CurrentMode.Value == DataMode.Fixture) · @FormatUtils.PhaseLabel(conn.Phase)</text>
+                        </div>
+                    </div>
+
+                    <MatchKpiStrip Matches="@matches" ShowFormTrend="true" />
+                </div>
+
+                <div class="lol-col gap-3">
+                    <div class="lol-panel">
+                        <div class="lol-panel-head">
+                            <text class="lol-h2">排位段位</text>
+                            <div class="lol-team-popover-anchor">
+                                <div class="lol-pill lol-pill-accent cursor-pointer" @onclick="@(() => _regionPopoverOpen.Value = !_regionPopoverOpen.Peek())">
+                                    <text>@FormatUtils.RegionLabel(conn.PlatformId) · 8 大区</text>
+                                    <Icon Document="@(regionOpen ? ArcIcons.ChevronUp : ArcIcons.ChevronDown)" Size="12px" />
+                                </div>
+                                @if (regionOpen)
+                                {
+                                    <div @key="@("region-popover")" class="lol-region-popover">
+                                        <div class="lol-row-between">
+                                            <text class="lol-h3">国服八大大区总览</text>
+                                            <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => _regionPopoverOpen.Value = false)">
+                                                <Icon Document="@ArcIcons.X" Size="13px" />
+                                            </Button>
+                                        </div>
+                                        <div class="lol-col gap-1">
+                                            @foreach (var zone in FormatUtils.CnRegionOverview)
+                                            {
+                                                bool isCurrent = string.Equals(zone.Code, currentNormRegion, StringComparison.OrdinalIgnoreCase);
+                                                <div @key="zone.Code" class="@(isCurrent ? "lol-panel-muted py-1 px-2" : "lol-row-between py-1 px-2")" style="@(isCurrent ? "border-color: var(--lol-accent); background: var(--lol-accent-soft);" : "")">
+                                                    <div class="lol-col-tight min-w-0 lol-grow">
+                                                        <div class="lol-row-between">
+                                                            <div class="lol-row-tight">
+                                                                <text class="@(isCurrent ? "lol-caption font-semibold lol-accent" : "lol-caption font-semibold")">@zone.Name</text>
+                                                                <text class="lol-caption lol-mono">@zone.Code</text>
+                                                            </div>
+                                                            @if (isCurrent)
+                                                            {
+                                                                <div class="lol-tag lol-tag-accent"><text>当前</text></div>
+                                                            }
+                                                        </div>
+                                                        <text class="lol-caption">@string.Join(" / ", zone.LegacyServers)</text>
+                                                    </div>
+                                                </div>
+                                            }
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        </div>
+
+                        <div class="lol-kpi-grid-2">
+                            <div class="lol-panel-muted">
+                                <div class="lol-row-between">
+                                    <text class="lol-caption">单双排位</text>
+                                    @if (conn.SoloRank is { } srLp)
+                                    {
+                                        <div class="lol-tag lol-tag-accent"><text class="lol-mono">@srLp.LeaguePoints LP</text></div>
+                                    }
+                                </div>
+                                <text class="lol-h1">@FormatUtils.RankShort(conn.SoloRank?.Tier, conn.SoloRank?.Division)</text>
+                                <text class="lol-caption lol-mono">@(conn.SoloRank is { } sr ? $"{sr.Wins}胜 {sr.Losses}负 · 胜率 {(sr.Wins + sr.Losses > 0 ? sr.Wins * 100.0 / (sr.Wins + sr.Losses) : 0):0}%" : "未定级或无数据")</text>
+                            </div>
+                            <div class="lol-panel-muted">
+                                <div class="lol-row-between">
+                                    <text class="lol-caption">灵活组排</text>
+                                    @if (conn.FlexRank is { } frLp)
+                                    {
+                                        <div class="lol-tag lol-tag-accent"><text class="lol-mono">@frLp.LeaguePoints LP</text></div>
+                                    }
+                                </div>
+                                <text class="lol-h1">@FormatUtils.RankShort(conn.FlexRank?.Tier, conn.FlexRank?.Division)</text>
+                                <text class="lol-caption lol-mono">@(conn.FlexRank is { } fr ? $"{fr.Wins}胜 {fr.Losses}负 · 胜率 {(fr.Wins + fr.Losses > 0 ? fr.Wins * 100.0 / (fr.Wins + fr.Losses) : 0):0}%" : "未定级或无数据")</text>
+                            </div>
+                        </div>
+                    </div>
+
+                    @if (mmr is not null)
+                    {
+                        string mmrTagCls = mmr.Label switch
+                        {
+                            "偏高" => "lol-tag lol-tag-positive",
+                            "偏低" => "lol-tag lol-tag-negative",
+                            "持平" => "lol-tag lol-tag-info",
+                            "数据收集中" => "lol-tag lol-tag-warning",
+                            _ => "lol-tag"
+                        };
+                        string offsetText = mmr.OffsetFromRank > 0
+                            ? $"+{mmr.OffsetFromRank}"
+                            : mmr.OffsetFromRank.ToString(CultureInfo.InvariantCulture);
+                        <div class="lol-panel gap-2">
+                            <div class="lol-row-between flex-wrap">
+                                <div class="lol-row-tight">
+                                    <text class="lol-h2">隐藏分估算（MMR）</text>
+                                    <div class="@mmrTagCls"><text>@mmr.Label</text></div>
+                                </div>
+                                <text class="lol-caption lol-mono">样本 @mmr.SampleCount 局</text>
+                            </div>
+
+                            <div class="lol-row-between flex-wrap">
+                                <div class="lol-row">
+                                    <text class="lol-h1 lol-mono">@(mmr.Label == "隐藏" ? "—" : mmr.EstimatedMmr.ToString(CultureInfo.InvariantCulture))</text>
+                                    <text class="@(mmr.OffsetFromRank > 0 ? "lol-win lol-mono text-xs" : mmr.OffsetFromRank < 0 ? "lol-red lol-mono text-xs" : "lol-caption lol-mono")">较段位 @offsetText</text>
+                                </div>
+                                @if (mmr.DoubledGamesDetected > 0)
+                                {
+                                    <div class="lol-tag lol-tag-warning">
+                                        <text class="lol-mono">双倍胜点卡 ×@mmr.DoubledGamesDetected（已折半）</text>
+                                    </div>
+                                }
+                            </div>
+
+                            @if (mmr.FallbackToLobby)
+                            {
+                                <text class="lol-caption lol-amber">样本不足或单边胜负，已回退为对局平均段位估算。</text>
+                            }
+
+                            @if (mmr.RecentLpDeltas.Count > 0)
+                            {
+                                <div class="lol-row-wrap">
+                                    <text class="lol-caption">近期胜点变动：</text>
+                                    @for (int di = 0; di < Math.Min(8, mmr.RecentLpDeltas.Count); di++)
+                                    {
+                                        int delta = mmr.RecentLpDeltas[di];
+                                        <div @key="@($"lp-{di}")" class="@(delta > 0 ? "lol-tag lol-tag-positive" : delta < 0 ? "lol-tag lol-tag-negative" : "lol-tag")">
+                                            <text class="lol-mono">@(delta > 0 ? $"+{delta}" : delta.ToString(CultureInfo.InvariantCulture))</text>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+
+            <!-- Common Champions Top 3 (horizontal stacked rows) + CN Patch Notes -->
+            <div class="lol-kpi-grid-2">
+                <div class="lol-panel">
+                    <div class="lol-panel-head">
+                        <text class="lol-h2">近期常用英雄（Top 3）</text>
+                        <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.Champions)">
+                            <text>英雄库 →</text>
+                        </Button>
+                    </div>
+                    @if (commonChamps.Count == 0)
+                    {
+                        <text class="lol-caption">暂无已完成对局，无法汇总常用英雄。</text>
+                    }
+                    else
+                    {
+                        <div class="lol-col gap-2">
+                            @foreach (var cc in commonChamps)
+                            {
+                                <div @key="@($"cc-{cc.ChampionId}")" class="lol-row-between lol-panel-muted py-2 px-3">
+                                    <div class="lol-row min-w-0 lol-grow">
+                                        <AssetIcon Backend="@State.Backend" Kind="champion" AssetId="@cc.ChampionId" Label="@cc.ChampionName" Size="md" />
+                                        <div class="lol-col-tight min-w-0 lol-grow">
+                                            <text class="lol-h3 lol-truncate">@cc.ChampionName</text>
+                                            <text class="lol-caption lol-mono">@cc.Games 场 · @cc.Wins 胜 @(cc.Games - cc.Wins) 负</text>
+                                        </div>
+                                    </div>
+                                    <div class="@(cc.WinRate >= 0.5 ? "lol-pill lol-pill-win" : "lol-pill lol-pill-red")">
+                                        <text class="lol-mono">胜率 @((cc.WinRate * 100).ToString("0"))%</text>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="lol-panel">
+                    <div class="lol-panel-head">
+                        <div class="lol-row-tight">
+                            <text class="lol-h2">国服版本公告</text>
+                            @if (patchNote is not null)
+                            {
+                                <div class="lol-tag lol-tag-accent"><text class="lol-mono">v@(patchNote.Version)</text></div>
+                                <div class="@(patchNote.IsFresh ? "lol-tag lol-tag-positive" : "lol-tag lol-tag-warning")">
+                                    <text>@(patchNote.IsFresh ? "最新" : "历史缓存")</text>
+                                </div>
+                            }
+                        </div>
+                        @if (patchNote is not null)
+                        {
+                            <text class="lol-caption">@(patchNote.Source == "fixture" ? "演示数据" : patchNote.Source)</text>
+                        }
+                    </div>
+                    @if (_patchLoading.Value && patchNote is null)
+                    {
+                        <text class="lol-caption">正在获取国服最新补丁公告…</text>
+                    }
+                    else if (patchNote is null)
+                    {
+                        <text class="lol-caption">暂未获取到国服补丁公告（离线或接口暂不可用）。</text>
+                    }
+                    else
+                    {
+                        <text class="lol-text-secondary">@patchNote.Summary</text>
+                        @if (patchNote.Highlights.Count > 0)
+                        {
+                            <div class="lol-col gap-1">
+                                @for (int i = 0; i < Math.Min(4, patchNote.Highlights.Count); i++)
+                                {
+                                    <div @key="@($"pn-{i}")" class="lol-panel-muted py-1 px-2">
+                                        <text class="lol-caption">@patchNote.Highlights[i]</text>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+
+            <!-- Recent Matches (Expandable with MatchDeepDetail & 5v5 mini roster) -->
+            <div class="lol-panel">
+                <div class="lol-panel-head">
+                    <div class="lol-row-wrap">
+                        <text class="lol-h2">近期对局（点击展开十人明细与观战时间轴）</text>
+                        @if (matches.Count > 0)
+                        {
+                            long topGid = matches[0].GameId;
+                            <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => _recapGameId.Value = topGid)">
+                                <Icon Document="@ArcIcons.Sparkles" Size="13px" />
+                                <text>生成个人复盘卡</text>
+                            </Button>
+                        }
+                    </div>
+                    <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.Matches)">
+                        <text>查看全部战绩 →</text>
+                    </Button>
+                </div>
+                @if (matches.Count == 0)
+                {
+                    <EmptyStateView Icon="@ArcIcons.ChartBar"
+                                    Title="暂无对局数据"
+                                    Description="请启动英雄联盟客户端，或切到演示预览模式体验完整观战面板。" />
+                }
+                else
+                {
+                    <div class="lol-col gap-2">
+                        @foreach (var match in matches.Take(10))
+                        {
+                            <MatchDetailCard @key="match.GameId"
+                                             Backend="@State.Backend"
+                                             Match="@match"
+                                             SubjectPuuid="@conn.Puuid"
+                                             IsDark="@State.IsDark.Value"
+                                             EnableDeepDetail="true" />
+                        }
+                    </div>
+                }
+            </div>
+
+            <!-- Encounter Relationships (Clean 2-line cards) -->
+            <div class="lol-panel">
+                <div class="lol-panel-head">
+                    <text class="lol-h2">近期遇到的人（本地记录聚合）</text>
+                    <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.History)">
+                        <text>进入相遇历史 →</text>
+                    </Button>
+                </div>
+                @if (rels.Count == 0)
+                {
+                    <text class="lol-caption">暂无遇到记录。</text>
+                }
+                else
+                {
+                    <div class="lol-kpi-grid-3">
+                        @foreach (var rel in rels)
+                        {
+                            string capturedPuuid = rel.Puuid;
+                            EncounterRecord? latestRec = rel.Records.FirstOrDefault();
+                            int relWins = rel.AllyWins + rel.EnemyWins;
+                            double relWr = rel.TotalGames > 0 ? relWins / (double)rel.TotalGames : 0;
+                            <div @key="rel.Puuid" class="lol-panel-muted cursor-pointer" @onclick="@(() => State.NavigateToHistoryPlayer(capturedPuuid))">
+                                <div class="lol-row-between min-w-0">
+                                    <div class="lol-row-tight min-w-0 lol-grow">
+                                        @if (latestRec is not null)
+                                        {
+                                            <AssetIcon Backend="@State.Backend" Kind="champion" AssetId="@latestRec.ChampionId" Label="@latestRec.ChampionName" Size="sm" />
+                                        }
+                                        <text class="lol-h3 lol-truncate">@rel.RiotId</text>
+                                    </div>
+                                    <div class="@(relWr >= 0.5 ? "lol-pill lol-pill-win" : "lol-pill lol-pill-red")">
+                                        <text class="lol-mono">@((relWr * 100).ToString("0"))%</text>
+                                    </div>
+                                </div>
+                                <text class="lol-caption lol-truncate">共 @rel.TotalGames 局 · 同队 @rel.AllyGames（@rel.AllyWins 胜）· 对面 @rel.EnemyGames（@rel.EnemyWins 胜）</text>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    </ScrollPane>
+
+    @if (_recapGameId.Value is { } recapGid && recapGid > 0)
+    {
+        <div class="lol-modal-backdrop" @onclick="@(() => _recapGameId.Value = null)">
+            <div class="lol-modal lol-recap-modal" @onclick="@(ev => ev.StopPropagation())">
+                <div class="lol-drawer-body">
+                    <PostGameRecapCard @key="@($"dash-recap-{recapGid}")"
+                                       Backend="@State.Backend"
+                                       GameId="@recapGid"
+                                       SubjectPuuid="@(State.Connection.Value.Puuid)"
+                                       LpDelta="@(State.Connection.Value.SoloRank is not null && _snapshot.Value?.HiddenMmr?.RecentLpDeltas is { Count: > 0 } lps ? lps[^1] : (int?)null)"
+                                       IsDark="@State.IsDark.Value"
+                                       OnClose="@(() => _recapGameId.Value = null)" />
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    public AppState State { get; set; } = null!;
+    private readonly State<DashboardSnapshot?> _snapshot = new((DashboardSnapshot?)null);
+    private readonly State<CnPatchNote?> _patchNote = new((CnPatchNote?)null);
+    private readonly State<bool> _regionPopoverOpen = new(false);
+    private readonly State<long?> _recapGameId = new((long?)null);
+    private readonly State<bool> _loading = new(false);
+    private readonly State<bool> _patchLoading = new(false);
+    private readonly State<int> _rev = new(0);
+    private int _loadedRev = -1;
+    private bool _hasLoaded;
+    private bool _loadScheduled;
+
+    private void EnsureLoaded()
+    {
+        int curRev = State.StateRev.Peek();
+        if (_loadedRev == curRev && _hasLoaded) return;
+        if (_loading.Peek() || _loadScheduled) return;
+        _loadedRev = curRev;
+        _loadScheduled = true;
+        UiDispatcher.Post(() =>
+        {
+            _loadScheduled = false;
+            if (!_loading.Peek()) Reload();
+        });
+    }
+
+    private void Reload()
+    {
+        _loading.Value = true;
+        _patchLoading.Value = true;
+        ILolBackend backend = State.Backend;
+
+        _ = Task.Run(async () =>
+        {
+            DashboardSnapshot? snap = null;
+            try
+            {
+                snap = await backend.GetDashboardAsync().ConfigureAwait(false);
+            }
+            catch { }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    if (snap is not null) _snapshot.Value = snap;
+                    _hasLoaded = true;
+                    _loading.Value = false;
+                    _rev.Value++;
+                });
+            }
+        });
+
+        _ = Task.Run(async () =>
+        {
+            CnPatchNote? note = null;
+            try
+            {
+                note = await backend.GetLatestPatchNoteAsync().ConfigureAwait(false);
+            }
+            catch { }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    _patchNote.Value = note;
+                    _patchLoading.Value = false;
+                    _rev.Value++;
+                });
+            }
+        });
+    }
+}

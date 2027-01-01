@@ -1,0 +1,717 @@
+@namespace LolDesktop.App.Shell.Pages
+
+<div class="lol-page">
+    @{
+        _ = State.StateRev.Value;
+        _ = _rev.Value;
+        SchedulePendingConsume();
+        string tab = _tab.Value;
+        EnsureTabLoaded(tab);
+
+        var matches = _matches.Value;
+        var allEncounters = _encounters.Value;
+        var encounterCounts = _encounterCounts;
+        var bpHistory = _bpHistory.Value;
+        int windowGames = _windowGames;
+        var allRels = _allRelationships;
+        var champIdByName = _champIdByName.Value;
+
+        string filter = _filter.Value.Trim();
+        IReadOnlyList<EncounterRelationship> rels;
+        if (!string.IsNullOrEmpty(filter))
+        {
+            var scored = new List<(EncounterRelationship Rel, int Score)>();
+            foreach (EncounterRelationship r in allRels)
+            {
+                int score = EncounterEngine.ScorePlayerName(filter, r.GameName, r.TagLine);
+                if (score > 0) scored.Add((r, score));
+            }
+            rels = _sortBy.Value == "recent"
+                ? scored.OrderByDescending(x => x.Score).ThenByDescending(x => x.Rel.LastEncounteredAt).Select(x => x.Rel).ToList()
+                : scored.OrderByDescending(x => x.Score).ThenByDescending(x => x.Rel.TotalGames).ThenByDescending(x => x.Rel.LastEncounteredAt).Select(x => x.Rel).ToList();
+        }
+        else
+        {
+            rels = _sortBy.Value == "recent"
+                ? allRels.OrderByDescending(r => r.LastEncounteredAt).ThenByDescending(r => r.TotalGames).ToList()
+                : allRels;
+        }
+
+        bool scopeOpen = _scopePopoverOpen.Value;
+        bool activeLoading = tab switch
+        {
+            "matches" => _matchesLoading.Value,
+            "bp" => _bpLoading.Value,
+            _ => _encountersLoading.Value
+        };
+    }
+
+    <ScrollPane Class="lol-scroll">
+        <div class="lol-page-pad">
+            <!-- Header with compact 口径说明 pill popover -->
+            <div class="lol-page-hero">
+                <div class="lol-col-tight min-w-0 lol-grow">
+                    <div class="lol-row-wrap">
+                        <text class="lol-h1">相遇历史</text>
+                        <div class="lol-pill"><text class="lol-mono">窗口 @windowGames / 40 局</text></div>
+                        <div class="lol-team-popover-anchor">
+                            <div class="lol-pill lol-pill-accent cursor-pointer" @onclick="@(() => _scopePopoverOpen.Value = !_scopePopoverOpen.Peek())">
+                                <text>口径说明</text>
+                            </div>
+                            @if (scopeOpen)
+                            {
+                                <div @key="@("scope-popover")" class="lol-team-popover">
+                                    <div class="lol-row-between">
+                                        <text class="lol-h3">统计口径说明</text>
+                                        <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(ev => _scopePopoverOpen.Value = false)">
+                                            <Icon Document="@ArcIcons.X" Size="12px" />
+                                        </Button>
+                                    </div>
+                                    <text class="lol-caption">相遇次数与同队/对手胜率的分母仅覆盖当前本机最近 40 局缓存窗口（本次实际命中 @windowGames 局、@allRels.Count 位玩家）；窗口外的历史场次不计入统计。</text>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                    <text class="lol-caption">按「对局」查看近期 20 局复盘卡片与观战时间轴，按「人」聚合相遇关系，或回看「BP 历史」。</text>
+                </div>
+                <div class="lol-row-tight shrink-0">
+                    <SegmentedControl Size="ControlSize.Small"
+                                      Options="@_tabOptions"
+                                      Value="@tab"
+                                      ValueChanged="@(v => SwitchTab(v))" />
+                    <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" Disabled="@activeLoading" OnClick="@(ev => ReloadActiveTab(tab))">
+                        <text>@(activeLoading ? "刷新中…" : "刷新")</text>
+                    </Button>
+                </div>
+            </div>
+
+            @if (tab == "matches")
+            {
+                @if (_matchesLoading.Value && !_matchesLoaded)
+                {
+                    <div class="lol-panel">
+                        <EmptyStateView Title="正在读取近期对局" Description="正在加载本地对局记录与复盘卡片…" />
+                    </div>
+                }
+                else if (matches.Count == 0)
+                {
+                    <div class="lol-panel">
+                        <EmptyStateView Icon="@ArcIcons.Clock3" Title="暂无对局记录" Description="连接客户端完成对局，或切至演示预览模式查看复盘时间轴。" />
+                    </div>
+                }
+                else
+                {
+                    <div class="lol-row-between flex-wrap">
+                        <div class="lol-row-tight">
+                            <text class="lol-h2">近期对局 · @matches.Count 局</text>
+                            @if (_matchesLoading.Value)
+                            {
+                                <text class="lol-caption">刷新中…</text>
+                            }
+                        </div>
+                        <text class="lol-caption">点击任意一行展开十人明细与观战时间轴（同时仅展开一局）</text>
+                    </div>
+                    <div class="lol-col gap-2">
+                        @foreach (var m in matches)
+                        {
+                            long mgid = m.GameId;
+                            <MatchDetailCard @key="m.GameId"
+                                             Backend="@State.Backend"
+                                             Match="@m"
+                                             SubjectPuuid="@State.Connection.Value.Puuid"
+                                             IsDark="@State.IsDark.Value"
+                                             Expanded="@(_expandedGameId.Value == mgid)"
+                                             OnExpandedChanged="@(open => _expandedGameId.Value = open ? mgid : null)"
+                                             EncounterCounts="@encounterCounts"
+                                             EnableDeepDetail="true" />
+                        }
+                    </div>
+                }
+            }
+            else if (tab == "bp")
+            {
+                @if (_bpLoading.Value && !_bpLoaded)
+                {
+                    <div class="lol-panel">
+                        <EmptyStateView Title="正在读取 BP 历史" Description="正在加载本地归档的英雄选择记录…" />
+                    </div>
+                }
+                else if (bpHistory.Count == 0)
+                {
+                    <div class="lol-panel">
+                        <EmptyStateView Icon="@ArcIcons.Shield" Title="暂无 BP 历史记录" Description="完成英雄选择后将自动归档双方最终阵容与评分对比。" />
+                    </div>
+                }
+                else
+                {
+                    <div class="lol-col gap-2">
+                        @foreach (var bp in bpHistory)
+                        {
+                            string qLabel = !string.IsNullOrWhiteSpace(bp.GameMode)
+                                ? bp.GameMode
+                                : QueueCatalog.ResolveLabel(bp.QueueId);
+                            <div @key="bp.Id" class="lol-panel gap-2">
+                                <div class="lol-row-between flex-wrap">
+                                    <div class="lol-row-tight">
+                                        <text class="lol-h2">@qLabel</text>
+                                        <div class="lol-tag"><text class="lol-mono">队列 @bp.QueueId</text></div>
+                                    </div>
+                                    <text class="lol-caption lol-mono">@FormatUtils.RelativeTime(bp.CreatedAt)</text>
+                                </div>
+
+                                <div class="lol-kpi-grid-2">
+                                    <div class="lol-ban-side lol-ban-side-blue">
+                                        <div class="lol-row-between">
+                                            <text class="lol-blue text-xs">我方阵容（蓝方）</text>
+                                            <div class="lol-tag lol-tag-info"><text class="lol-mono">评分 @bp.AllyScore.ToString("F1")</text></div>
+                                        </div>
+                                        <div class="lol-row-wrap">
+                                            @for (int ai = 0; ai < Math.Max(bp.AllyChampionIds.Count, bp.AllyChampions.Count); ai++)
+                                            {
+                                                int cid = ai < bp.AllyChampionIds.Count ? bp.AllyChampionIds[ai] : 0;
+                                                string cname = ai < bp.AllyChampions.Count ? bp.AllyChampions[ai] : (cid > 0 ? $"#{cid}" : "未知");
+                                                <div @key="@($"{bp.Id}-a-{ai}-{cid}")" class="lol-ban-chip">
+                                                    @if (cid > 0)
+                                                    {
+                                                        <AssetIcon Backend="@State.Backend" Kind="champion" AssetId="@cid" Label="@cname" Size="xs" />
+                                                    }
+                                                    <text class="lol-caption lol-nowrap">@cname</text>
+                                                </div>
+                                            }
+                                        </div>
+                                    </div>
+
+                                    <div class="lol-ban-side lol-ban-side-red">
+                                        <div class="lol-row-between">
+                                            <text class="lol-red text-xs">敌方阵容（红方）</text>
+                                            <div class="lol-tag lol-tag-negative"><text class="lol-mono">评分 @bp.EnemyScore.ToString("F1")</text></div>
+                                        </div>
+                                        <div class="lol-row-wrap">
+                                            @for (int ei = 0; ei < Math.Max(bp.EnemyChampionIds.Count, bp.EnemyChampions.Count); ei++)
+                                            {
+                                                int cid = ei < bp.EnemyChampionIds.Count ? bp.EnemyChampionIds[ei] : 0;
+                                                string cname = ei < bp.EnemyChampions.Count ? bp.EnemyChampions[ei] : (cid > 0 ? $"#{cid}" : "未知");
+                                                <div @key="@($"{bp.Id}-e-{ei}-{cid}")" class="lol-ban-chip">
+                                                    @if (cid > 0)
+                                                    {
+                                                        <AssetIcon Backend="@State.Backend" Kind="champion" AssetId="@cid" Label="@cname" Size="xs" />
+                                                    }
+                                                    <text class="lol-caption lol-nowrap">@cname</text>
+                                                </div>
+                                            }
+                                        </div>
+                                    </div>
+                                </div>
+
+                                @if (!string.IsNullOrWhiteSpace(bp.AiSummary))
+                                {
+                                    <div class="lol-panel-muted py-1.5 px-2.5">
+                                        <text class="lol-caption">@bp.AiSummary</text>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            }
+            else
+            {
+                @if (_encountersLoading.Value && !_encountersLoaded)
+                {
+                    <div class="lol-panel">
+                        <EmptyStateView Title="正在聚合相遇人物" Description="正在扫描最近 40 局本地对局窗口…" />
+                    </div>
+                }
+                else
+                {
+                    <div class="lol-panel-muted py-2 px-3">
+                        <text class="lol-caption">统计口径：最近 @windowGames 局本地对局窗口（最多 40 局，共 @allRels.Count 位玩家），仅统计该窗口内已结算且可判定胜负的场次。</text>
+                    </div>
+
+                    <div class="lol-row-between flex-wrap lol-panel-muted">
+                        <div class="lol-row-tight flex-wrap">
+                            <Input Value="@_filter.Value" ValueChanged="@(v => _filter.Value = v)" Placeholder="搜召唤师名或 #Tag…" Size="ControlSize.Small" Class="w-56" />
+                            @if (!string.IsNullOrEmpty(_filter.Value))
+                            {
+                                <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(ev => _filter.Value = "")">
+                                    <Icon Document="@ArcIcons.X" Size="13px" />
+                                </Button>
+                            }
+                            <div class="lol-pill"><text class="lol-mono">@rels.Count / @allRels.Count 人</text></div>
+                        </div>
+                        <SegmentedControl Size="ControlSize.Small"
+                                          Options="@_sortOptions"
+                                          Value="@_sortBy.Value"
+                                          ValueChanged="@(v => _sortBy.Value = v)" />
+                    </div>
+
+                    @if (allRels.Count == 0)
+                    {
+                        <div class="lol-panel">
+                            <EmptyStateView Icon="@ArcIcons.Users" Title="暂无相遇人物记录" Description="完成更多对局后，这里会自动聚合你遇到过的队友与对手。" />
+                        </div>
+                    }
+                    else if (rels.Count == 0)
+                    {
+                        <div class="lol-panel">
+                            <EmptyStateView Icon="@ArcIcons.Search"
+                                            Title="未匹配到相关玩家"
+                                            Description="这里只搜你已经遇到过的人，不会去查其他大区的同名账号。" />
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="lol-hist-table">
+                            <div class="lol-hist-head">
+                                <div class="lol-hist-c-player"><text class="lol-caption font-semibold">玩家</text></div>
+                                <div class="lol-hist-c-count"><text class="lol-caption font-semibold">相遇</text></div>
+                                <div class="lol-hist-c-champ"><text class="lol-caption font-semibold">最近英雄</text></div>
+                                <div class="lol-hist-c-wr"><text class="lol-caption font-semibold">我方胜率</text></div>
+                                <div class="lol-hist-c-time"><text class="lol-caption font-semibold">最近相遇</text></div>
+                                <div class="lol-hist-c-caret"></div>
+                            </div>
+
+                            @foreach (var rel in rels)
+                            {
+                                string pid = rel.Puuid;
+                                string riotId = rel.RiotId;
+                                bool open = _expandedPuuid.Value == pid;
+                                EncounterRecord? latestRec = rel.Records.FirstOrDefault();
+                                string avatarText = string.IsNullOrWhiteSpace(rel.GameName) ? "?" : rel.GameName.Trim()[..1].ToUpperInvariant();
+                                string breakdown = EncounterEngine.FormatRelationBreakdown(rel);
+                                int resolvedChampId = latestRec is null
+                                    ? 0
+                                    : (latestRec.ChampionId > 0 ? latestRec.ChampionId : LookupChampionIdByName(latestRec.ChampionName, champIdByName));
+                                string champName = string.IsNullOrWhiteSpace(latestRec?.ChampionName) ? "未知英雄" : latestRec!.ChampionName;
+                                string wrText = rel.DecidedGames > 0 && rel.WinRate is { } wr ? $"{wr * 100:0}%" : "—";
+                                string wrClass = rel.DecidedGames == 0 || rel.WinRate is null
+                                    ? "lol-caption lol-mono font-bold"
+                                    : rel.WinRate >= 0.5 ? "lol-win text-xs lol-mono" : "lol-red text-xs lol-mono";
+                                string lastSeen = EncounterEngine.FormatLastSeenLabel(rel.DaysSinceLast, rel.LastEncounteredAt);
+
+                                <div @key="pid" class="lol-hist-group">
+                                    <div class="@(open ? "lol-hist-row lol-hist-row-open" : "lol-hist-row")"
+                                         @onclick="@(() => _expandedPuuid.Value = open ? null : pid)">
+                                        <div class="lol-hist-c-player">
+                                            <div class="lol-hist-avatar"><text>@avatarText</text></div>
+                                            <div class="lol-col-tight min-w-0 lol-grow">
+                                                <div class="lol-row-tight min-w-0">
+                                                    <text class="lol-h3 lol-truncate">@rel.GameName</text>
+                                                    @if (!string.IsNullOrWhiteSpace(rel.TagLine))
+                                                    {
+                                                        <text class="lol-caption lol-truncate">#@rel.TagLine</text>
+                                                    }
+                                                </div>
+                                                <text class="lol-caption lol-truncate">@breakdown</text>
+                                            </div>
+                                        </div>
+
+                                        <div class="lol-hist-c-count">
+                                            <text class="lol-h3 lol-mono">@rel.TotalGames 次</text>
+                                        </div>
+
+                                        <div class="lol-hist-c-champ">
+                                            <AssetIcon Backend="@State.Backend" Kind="champion" AssetId="@resolvedChampId" Label="@champName" Size="sm" />
+                                            <text class="lol-caption font-semibold lol-truncate">@champName</text>
+                                        </div>
+
+                                        <div class="lol-hist-c-wr">
+                                            <text class="@wrClass">@wrText</text>
+                                            <text class="lol-caption lol-mono">@($"{rel.TotalWins}胜{rel.TotalLosses}负")</text>
+                                        </div>
+
+                                        <div class="lol-hist-c-time">
+                                            <text class="lol-caption lol-mono">@lastSeen</text>
+                                        </div>
+
+                                        <div class="lol-hist-c-caret">
+                                            <Icon Document="@(open ? ArcIcons.ChevronUp : ArcIcons.ChevronDown)" Size="14px" />
+                                        </div>
+                                    </div>
+
+                                    @if (open)
+                                    {
+                                        <div @key="@($"hn-{pid}")" class="lol-hist-nested">
+                                            <div class="lol-hist-nested-head">
+                                                <text class="lol-caption font-semibold">阵营 / 模式</text>
+                                                <text class="lol-caption font-semibold">他</text>
+                                                <text class="lol-caption font-semibold">我</text>
+                                                <text class="lol-caption font-semibold text-right">结果 / 时间</text>
+                                            </div>
+                                            @foreach (var rec in rel.Records)
+                                            {
+                                                EncounterRecord capturedRec = rec;
+                                                <EncounterMatchRow @key="@($"{pid}-{rec.GameId}")"
+                                                                   Backend="@State.Backend"
+                                                                   Record="@rec"
+                                                                   ShowSelf="true"
+                                                                   OnClick="@(() => _modalEncounter.Value = capturedRec)" />
+                                            }
+                                            <div class="lol-hist-nested-foot">
+                                                <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(ev => { ev.StopPropagation(); State.NavigateToSearch(riotId); })">
+                                                    <text>在战绩页查看 @riotId →</text>
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                }
+            }
+        </div>
+    </ScrollPane>
+
+    @if (_modalEncounter.Value is { } modalRec)
+    {
+        <EncounterMatchModal Backend="@State.Backend"
+                             Record="@modalRec"
+                             SelfPuuid="@State.Connection.Value.Puuid"
+                             EncounterCounts="@encounterCounts"
+                             IsDark="@State.IsDark.Value"
+                             OnClose="@(() => _modalEncounter.Value = null)" />
+    }
+</div>
+
+@code {
+    public AppState State { get; set; } = null!;
+    private readonly State<string> _tab = new("matches");
+    private readonly State<string> _filter = new("");
+    private readonly State<string> _sortBy = new("count");
+
+    private readonly State<IReadOnlyList<MatchSummary>> _matches = new([]);
+    private readonly State<IReadOnlyList<EncounterRecord>> _encounters = new([]);
+    private readonly State<IReadOnlyList<FinalBpRecord>> _bpHistory = new([]);
+    private readonly State<IReadOnlyDictionary<string, int>> _champIdByName =
+        new(new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase));
+
+    private IReadOnlyDictionary<string, int> _encounterCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<EncounterRelationship> _allRelationships = [];
+    private int _windowGames;
+
+    private readonly State<long?> _expandedGameId = new((long?)null);
+    private readonly State<string?> _expandedPuuid = new((string?)null);
+    private readonly State<EncounterRecord?> _modalEncounter = new((EncounterRecord?)null);
+    private readonly State<bool> _scopePopoverOpen = new(false);
+
+    private readonly State<bool> _matchesLoading = new(false);
+    private readonly State<bool> _encountersLoading = new(false);
+    private readonly State<bool> _bpLoading = new(false);
+    private readonly State<int> _rev = new(0);
+
+    private int _matchesLoadedRev = -1;
+    private int _encountersLoadedRev = -1;
+    private int _bpLoadedRev = -1;
+    private bool _matchesLoaded;
+    private bool _encountersLoaded;
+    private bool _bpLoaded;
+    private bool _champCatalogLoading;
+    private bool _champCatalogLoaded;
+
+    private bool _matchesScheduled;
+    private bool _encountersScheduled;
+    private bool _bpScheduled;
+    private bool _pendingScheduled;
+
+    private long? _pendingModalGameId;
+    private string? _pendingModalPlayer;
+
+    private static readonly List<SegmentedOption> _tabOptions =
+    [
+        new("matches", "对局"),
+        new("people", "人"),
+        new("bp", "BP 历史")
+    ];
+    private static readonly List<SegmentedOption> _sortOptions = [new("count", "相遇次数"), new("recent", "最近相遇")];
+
+    private static string NormalizeTab(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "matches";
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "players" or "people" => "people",
+            "bp" => "bp",
+            _ => "matches"
+        };
+    }
+
+    private void SwitchTab(string nextTab)
+    {
+        string normalized = NormalizeTab(nextTab);
+        _tab.Value = normalized;
+        EnsureTabLoaded(normalized);
+    }
+
+    private void SchedulePendingConsume()
+    {
+        string? pTab = State.PendingHistoryTab;
+        string? pPlayer = State.PendingHistoryPlayer;
+        long? pGameId = State.PendingHistoryGameId;
+        if (string.IsNullOrEmpty(pTab) && string.IsNullOrEmpty(pPlayer) && pGameId is null) return;
+        if (_pendingScheduled) return;
+        _pendingScheduled = true;
+        State.PendingHistoryTab = null;
+        State.PendingHistoryPlayer = null;
+        State.PendingHistoryGameId = null;
+
+        UiDispatcher.Post(() =>
+        {
+            _pendingScheduled = false;
+            string? targetTab = !string.IsNullOrEmpty(pTab) ? NormalizeTab(pTab) : null;
+            if (targetTab is not null) _tab.Value = targetTab;
+            if (!string.IsNullOrEmpty(pPlayer)) _expandedPuuid.Value = pPlayer;
+
+            if (pGameId is > 0)
+            {
+                if (targetTab is null && string.IsNullOrEmpty(pPlayer))
+                {
+                    _tab.Value = "matches";
+                    _expandedGameId.Value = pGameId.Value;
+                }
+                else
+                {
+                    _pendingModalGameId = pGameId.Value;
+                    _pendingModalPlayer = pPlayer;
+                    if (_encountersLoaded)
+                        TryResolvePendingModal(_encounters.Peek());
+                    else
+                        ScheduleEncountersLoad(force: false);
+                }
+            }
+
+            EnsureTabLoaded(_tab.Peek());
+            _rev.Value++;
+        });
+    }
+
+    private void TryResolvePendingModal(IReadOnlyList<EncounterRecord> enc)
+    {
+        if (_pendingModalGameId is not { } targetGid) return;
+        string? targetPlayer = _pendingModalPlayer;
+        EncounterRecord? matchRec = enc.FirstOrDefault(e =>
+            e.GameId == targetGid &&
+            (string.IsNullOrEmpty(targetPlayer) || string.Equals(e.Puuid, targetPlayer, StringComparison.OrdinalIgnoreCase)));
+        matchRec ??= enc.FirstOrDefault(e => e.GameId == targetGid);
+
+        if (matchRec is not null)
+        {
+            _expandedPuuid.Value = matchRec.Puuid;
+            _modalEncounter.Value = matchRec;
+        }
+        _pendingModalGameId = null;
+        _pendingModalPlayer = null;
+    }
+
+    private void EnsureTabLoaded(string tab)
+    {
+        if (tab == "matches")
+        {
+            ScheduleMatchesLoad(force: false);
+            ScheduleEncountersLoad(force: false); // parallel warm-up for EncounterCounts inside MatchDeepDetail
+        }
+        else if (tab == "people")
+        {
+            ScheduleEncountersLoad(force: false);
+        }
+        else if (tab == "bp")
+        {
+            ScheduleBpLoad(force: false);
+            if (_pendingModalGameId is not null)
+                ScheduleEncountersLoad(force: false);
+        }
+    }
+
+    private void ReloadActiveTab(string tab)
+    {
+        if (tab == "matches")
+        {
+            ScheduleMatchesLoad(force: true);
+            ScheduleEncountersLoad(force: true);
+        }
+        else if (tab == "people")
+        {
+            ScheduleEncountersLoad(force: true);
+        }
+        else
+        {
+            ScheduleBpLoad(force: true);
+        }
+    }
+
+    private void ScheduleMatchesLoad(bool force)
+    {
+        int rev = State.StateRev.Peek();
+        if (!force && _matchesLoadedRev == rev && _matchesLoaded) return;
+        if (_matchesLoading.Peek() || _matchesScheduled) return;
+        _matchesLoadedRev = rev;
+        _matchesScheduled = true;
+        UiDispatcher.Post(() =>
+        {
+            _matchesScheduled = false;
+            if (!_matchesLoading.Peek()) LoadMatchesAsync();
+        });
+    }
+
+    private void ScheduleEncountersLoad(bool force)
+    {
+        int rev = State.StateRev.Peek();
+        if (!force && _encountersLoadedRev == rev && _encountersLoaded) return;
+        if (_encountersLoading.Peek() || _encountersScheduled) return;
+        _encountersLoadedRev = rev;
+        _encountersScheduled = true;
+        UiDispatcher.Post(() =>
+        {
+            _encountersScheduled = false;
+            if (!_encountersLoading.Peek()) LoadEncountersAsync();
+        });
+    }
+
+    private void ScheduleBpLoad(bool force)
+    {
+        int rev = State.StateRev.Peek();
+        if (!force && _bpLoadedRev == rev && _bpLoaded) return;
+        if (_bpLoading.Peek() || _bpScheduled) return;
+        _bpLoadedRev = rev;
+        _bpScheduled = true;
+        UiDispatcher.Post(() =>
+        {
+            _bpScheduled = false;
+            if (!_bpLoading.Peek()) LoadBpAsync();
+        });
+    }
+
+    private void LoadMatchesAsync()
+    {
+        _matchesLoading.Value = true;
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            IReadOnlyList<MatchSummary> matches = [];
+            try
+            {
+                var hist = await backend.GetMatchHistoryAsync(null, 1, 20).ConfigureAwait(false);
+                matches = hist.Matches;
+            }
+            catch { }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    _matches.Value = matches;
+                    _matchesLoaded = true;
+                    _matchesLoading.Value = false;
+                    _rev.Value++;
+                });
+            }
+        });
+    }
+
+    private void LoadEncountersAsync()
+    {
+        _encountersLoading.Value = true;
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            IReadOnlyList<EncounterRecord> enc = [];
+            try
+            {
+                enc = await backend.GetEncountersAsync(limitGames: 40).ConfigureAwait(false);
+            }
+            catch { }
+
+            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var grp in enc
+                         .Where(e => !e.LiveSnapshot && !string.IsNullOrWhiteSpace(e.Puuid))
+                         .GroupBy(e => e.Puuid, StringComparer.OrdinalIgnoreCase))
+            {
+                counts[grp.Key] = grp.Select(e => e.GameId).Distinct().Count();
+            }
+
+            int window = enc
+                .Where(e => !e.LiveSnapshot && e.GameId > 0)
+                .Select(e => e.GameId)
+                .Distinct()
+                .Count();
+            IReadOnlyList<EncounterRelationship> rels = EncounterEngine.AggregateRelationships(enc);
+            bool needChampLookup = enc.Any(e => e.ChampionId <= 0 && !string.IsNullOrWhiteSpace(e.ChampionName));
+
+            UiDispatcher.Post(() =>
+            {
+                _encounters.Value = enc;
+                _encounterCounts = counts;
+                _windowGames = window;
+                _allRelationships = rels;
+                _encountersLoaded = true;
+                _encountersLoading.Value = false;
+                TryResolvePendingModal(enc);
+                if (needChampLookup)
+                    EnsureChampionNameLookupAsync();
+                _rev.Value++;
+            });
+        });
+    }
+
+    private void EnsureChampionNameLookupAsync()
+    {
+        if (_champCatalogLoaded || _champCatalogLoading) return;
+        _champCatalogLoading = true;
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                IReadOnlyList<ChampionOverview> champs = await backend.GetModeChampionsAsync("ranked").ConfigureAwait(false);
+                foreach (ChampionOverview c in champs)
+                {
+                    if (c.Id <= 0) continue;
+                    if (!string.IsNullOrWhiteSpace(c.Name)) map.TryAdd(c.Name.Trim(), c.Id);
+                    if (!string.IsNullOrWhiteSpace(c.Alias)) map.TryAdd(c.Alias.Trim(), c.Id);
+                }
+            }
+            catch { }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    _champIdByName.Value = map;
+                    _champCatalogLoaded = true;
+                    _champCatalogLoading = false;
+                    _rev.Value++;
+                });
+            }
+        });
+    }
+
+    private void LoadBpAsync()
+    {
+        _bpLoading.Value = true;
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            IReadOnlyList<FinalBpRecord> bps = [];
+            try
+            {
+                bps = await backend.GetBpHistoryAsync().ConfigureAwait(false);
+            }
+            catch { }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    _bpHistory.Value = bps;
+                    _bpLoaded = true;
+                    _bpLoading.Value = false;
+                    _rev.Value++;
+                });
+            }
+        });
+    }
+
+    private static int LookupChampionIdByName(string? name, IReadOnlyDictionary<string, int> map)
+    {
+        if (string.IsNullOrWhiteSpace(name) || map.Count == 0) return 0;
+        return map.TryGetValue(name.Trim(), out int id) ? id : 0;
+    }
+}

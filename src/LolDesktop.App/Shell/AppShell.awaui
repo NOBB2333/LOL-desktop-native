@@ -1,0 +1,321 @@
+@namespace LolDesktop.App.Shell
+
+<div class="lol-shell" @onkeydown="@OnShellKeyDown">
+    @{
+        AppPage page = State.ActivePage.Value;
+        bool compact = State.RailCollapsed.Value;
+        ConnectionState conn = State.Connection.Value;
+        DataMode mode = State.CurrentMode.Value;
+        string? err = State.ErrorBanner.Value;
+        int moreErr = State.PendingErrorCount.Value;
+        ImageSource? markIcon = AppIconHelper.MarkImageSource;
+        bool isLivePhase = !string.IsNullOrEmpty(conn.Phase) && LivePanelLogic.ActiveGamePhases.Contains(conn.Phase);
+
+        string pageTitle = page == AppPage.Settings
+            ? "设置"
+            : _navTitles.TryGetValue(page, out string? titleText) ? titleText : "首页概览";
+    }
+
+    <!-- Grouped Collapsible Studio Rail -->
+    <div class="@(compact ? "lol-rail lol-rail-compact" : "lol-rail")">
+        <div class="lol-rail-brand">
+            <div class="lol-brand-group">
+                @if (markIcon is not null)
+                {
+                    <Image Source="@markIcon" Class="lol-brand-icon" />
+                }
+                else
+                {
+                    <Icon Document="@ArcIcons.Shield" Size="24px" Class="shrink-0" />
+                }
+                @if (!compact)
+                {
+                    <div class="lol-col-tight min-w-0">
+                        <text class="lol-brand-title">桌上英雄联盟</text>
+                        <text class="lol-brand-sub">LCU · AwAUI 原生版</text>
+                    </div>
+                }
+            </div>
+            @if (!compact)
+            {
+                <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => State.RailCollapsed.Value = true)">
+                    <Icon Document="@ArcIcons.PanelLeft" Size="14px" />
+                </Button>
+            }
+        </div>
+
+        <div class="lol-rail-nav">
+            @if (compact)
+            {
+                <div class="lol-nav-item lol-nav-item-compact" @onclick="@(() => State.RailCollapsed.Value = false)">
+                    <Icon Document="@ArcIcons.PanelLeft" Size="16px" />
+                </div>
+            }
+
+            @for (int secIdx = 0; secIdx < _navSections.Count; secIdx++)
+            {
+                NavSection sec = _navSections[secIdx];
+                @if (!compact)
+                {
+                    <text @key="@($"nav-sec-{secIdx}")" class="lol-nav-section-label">@sec.Title</text>
+                }
+
+                @foreach (NavEntry entry in sec.Items)
+                {
+                    AppPage targetPage = entry.Page;
+                    <div @key="@($"nav-item-{targetPage}")" class="@NavClass(page == targetPage, compact)" @onclick="@(() => State.ActivePage.Value = targetPage)">
+                        <Icon Document="@entry.Icon" Size="17px" Class="shrink-0" />
+                        @if (!compact)
+                        {
+                            <text class="lol-grow">@entry.Label</text>
+                            @if (targetPage == AppPage.Live)
+                            {
+                                @if (isLivePhase)
+                                {
+                                    <StatusDot Tone="StatusDotTone.Success" Pulse="true" Size="StatusDotSize.Sm" ShowLabel="false" />
+                                }
+                                else
+                                {
+                                    <Badge Variant="BadgeVariant.Outline">实时</Badge>
+                                }
+                            }
+                        }
+                    </div>
+                }
+            }
+        </div>
+
+        <div class="lol-rail-footer">
+            <div class="@NavClass(page == AppPage.Settings, compact)" @onclick="@(() => State.ActivePage.Value = AppPage.Settings)">
+                <Icon Document="@ArcIcons.Settings" Size="17px" Class="shrink-0" />
+                @if (!compact) { <text class="lol-grow">设置</text> }
+            </div>
+
+            @if (!compact)
+            {
+                <div class="lol-status-chip" @onclick="@(() => State.ActivePage.Value = AppPage.Client)">
+                    <div class="lol-row-between">
+                        <div class="lol-row-tight">
+                            <StatusDot Tone="@StatusTone(conn.Status, mode)" Size="StatusDotSize.Sm" ShowLabel="false" />
+                            <text class="lol-h3">@(mode == DataMode.Fixture ? "演示预览模式" : conn.Status == ConnectionStatus.Connected ? "LCU 已连接" : "客户端未连接")</text>
+                        </div>
+                        <text class="lol-caption lol-mono">v@(DomainConstants.AppVersion)</text>
+                    </div>
+                    <text class="lol-caption lol-truncate">@(mode == DataMode.Fixture ? "点击切换开关或切回实时" : FormatUtils.PhaseLabel(conn.Phase))</text>
+                </div>
+            }
+
+            <div class="lol-rail-utils">
+                <ThemeSwitcher Size="ControlSize.Small"
+                               Variant="ButtonVariant.Ghost"
+                               IsIconOnly="@compact"
+                               ShowLabel="@(!compact)"
+                               Text="@(State.IsDark.Value ? "深色" : "浅色")"
+                               OnToggle="@OnThemeToggled" />
+                @if (!compact)
+                {
+                    <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(e => _ = AppHost.OpenUriAsync(DomainConstants.ProjectUrl))">
+                        <text>GitHub</text>
+                    </Button>
+                }
+            </div>
+        </div>
+    </div>
+
+    <!-- Main Workspace -->
+    <div class="lol-workspace">
+        <div class="lol-topbar">
+            <div class="lol-topbar-left">
+                <text class="lol-topbar-title">@pageTitle</text>
+                @if (mode == DataMode.Fixture)
+                {
+                    <div class="lol-pill lol-pill-amber cursor-pointer" @onclick="@(() => State.ActivePage.Value = AppPage.Client)">
+                        <text>演示预览</text>
+                    </div>
+                }
+                else if (conn.Status == ConnectionStatus.Connected)
+                {
+                    <div class="lol-pill lol-pill-accent">
+                        <text>@FormatUtils.PhaseLabel(conn.Phase)</text>
+                    </div>
+                }
+            </div>
+
+            <SuperSearchBox State="@State" />
+
+            <div @ref="_dragRef"
+                 class="lol-topbar-drag"
+                 @onpointerdown="@OnTopbarDragPointerDown"
+                 @ondblclick="@OnTopbarDoubleClick" />
+
+            <div class="@(OperatingSystem.IsWindows() ? "lol-topbar-right" : "lol-topbar-right lol-topbar-native-pad")">
+                <AnnouncementBell Backend="@State.Backend"
+                                  Preferences="@State.Preferences.Value"
+                                  OnMarkSeen="@(id => State.UpdatePreferences(p => p with { SeenAnnouncementId = id }))" />
+                <div class="lol-pill cursor-pointer" @onclick="@(() => State.SwitchMode(mode == DataMode.Live ? DataMode.Fixture : DataMode.Live))">
+                    <text>@(mode == DataMode.Live ? "切至演示" : "切至实时")</text>
+                </div>
+                <div class="lol-account-pill" @onclick="@(() => State.ActivePage.Value = AppPage.Settings)">
+                    <AssetIcon Backend="@State.Backend"
+                               Kind="profile"
+                               AssetId="@(conn.ProfileIconId ?? DomainConstants.DefaultProfileIconId)"
+                               Label="@conn.DisplayName"
+                               Size="sm"
+                               Round="true" />
+                    <div class="lol-col-tight min-w-0">
+                        <text class="lol-h3 leading-none lol-truncate">@conn.RiotId</text>
+                        <text class="lol-caption leading-none lol-truncate">@FormatUtils.PresenceLabel(conn.Presence, mode == DataMode.Fixture)</text>
+                    </div>
+                </div>
+                @if (OperatingSystem.IsWindows())
+                {
+                    <div class="lol-topbar-caption">
+                        <WindowCaptionButtons CanMinimize="true"
+                                              CanMaximize="true"
+                                              CanClose="true"
+                                              IsMaximized="@AppHost.WindowMaximized.Value"
+                                              StyleMode="WindowCaptionStyle.Windows"
+                                              OnMinimize="@(() => AppHost.MinimizeWindow())"
+                                              OnMaximizeRestore="@(() => AppHost.ToggleMaximizeWindow())"
+                                              OnClose="@(() => AppHost.CloseWindow())" />
+                    </div>
+                }
+            </div>
+        </div>
+
+        @if (!string.IsNullOrEmpty(err))
+        {
+            <div class="lol-error-banner">
+                <text class="lol-grow">@err</text>
+                @if (moreErr > 0)
+                {
+                    <text class="lol-caption">还有 @moreErr 条</text>
+                }
+                <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => State.DismissError())">
+                    <Icon Document="@ArcIcons.X" Size="14px" />
+                </Button>
+            </div>
+        }
+
+        <div class="lol-viewport">
+            @if (page == AppPage.Live)
+            {
+                <LivePage State="@State" />
+            }
+            else if (page == AppPage.Matches)
+            {
+                <MatchesPage State="@State" />
+            }
+            else if (page == AppPage.History)
+            {
+                <HistoryPage State="@State" />
+            }
+            else if (page == AppPage.Champions)
+            {
+                <ChampionsPage State="@State" />
+            }
+            else if (page == AppPage.Automation)
+            {
+                <AutomationPage State="@State" />
+            }
+            else if (page == AppPage.Friends)
+            {
+                <FriendsPage State="@State" />
+            }
+            else if (page == AppPage.Client)
+            {
+                <ClientPage State="@State" />
+            }
+            else if (page == AppPage.Settings)
+            {
+                <SettingsPage State="@State" />
+            }
+            else
+            {
+                <DashboardPage State="@State" />
+            }
+        </div>
+    </div>
+
+    <ToastStack Store="@AppHost.Toasts" Position="ToastPosition.BottomRight" />
+</div>
+
+@code {
+    public AppState State { get; set; } = null!;
+
+    private readonly Ref<Element> _dragRef = new();
+
+    protected override void OnMount() => AppHost.SetDragRegionElement(_dragRef);
+
+    protected override void OnUnmount() => AppHost.ClearDragRegionElement(_dragRef);
+
+    private void OnTopbarDragPointerDown(PointerEvent ev)
+    {
+        if (ev.IsPrimary && ev.ClickCount == 1)
+            AppHost.BeginDragMove();
+    }
+
+    private void OnTopbarDoubleClick(PointerEvent ev) => AppHost.ToggleMaximizeWindow();
+
+    private void OnShellKeyDown(KeyEvent ev)
+    {
+        if ((ev.Modifiers.HasFlag(AwAUI.Platform.KeyModifiers.Control) || ev.Modifiers.HasFlag(AwAUI.Platform.KeyModifiers.Meta)) &&
+            string.Equals(ev.Key, "k", StringComparison.OrdinalIgnoreCase))
+        {
+            ev.PreventDefault();
+            ev.StopPropagation();
+            State.RequestFocusSearch();
+        }
+    }
+
+    private sealed record NavEntry(AppPage Page, string Label, string TopbarTitle, SvgDocument Icon);
+    private sealed record NavSection(string Title, IReadOnlyList<NavEntry> Items);
+
+    private static readonly IReadOnlyList<NavSection> _navSections =
+    [
+        new("作战与复盘",
+        [
+            new(AppPage.Dashboard, "首页", "首页概览", ArcIcons.House),
+            new(AppPage.Live, "对局", "对局工作台", ArcIcons.Zap),
+            new(AppPage.Matches, "战绩", "战绩与玩家查询", ArcIcons.ChartBar),
+            new(AppPage.History, "历史", "相遇历史", ArcIcons.Clock3)
+        ]),
+        new("准备与效率",
+        [
+            new(AppPage.Champions, "英雄", "英雄与技能", ArcIcons.BookOpen),
+            new(AppPage.Automation, "自动化", "自动化与快捷消息", ArcIcons.Sparkles)
+        ]),
+        new("工具",
+        [
+            new(AppPage.Friends, "好友", "好友与观战", ArcIcons.Users),
+            new(AppPage.Client, "客户端", "客户端与连接", ArcIcons.Monitor)
+        ])
+    ];
+
+    private static readonly IReadOnlyDictionary<AppPage, string> _navTitles =
+        _navSections.SelectMany(s => s.Items).ToDictionary(it => it.Page, it => it.TopbarTitle);
+
+    private static string NavClass(bool active, bool compact)
+    {
+        if (compact) return active ? "lol-nav-item lol-nav-item-compact lol-nav-item-active" : "lol-nav-item lol-nav-item-compact";
+        return active ? "lol-nav-item lol-nav-item-active" : "lol-nav-item";
+    }
+
+    private static StatusDotTone StatusTone(ConnectionStatus status, DataMode mode)
+    {
+        if (mode == DataMode.Fixture) return StatusDotTone.Warning;
+        return status switch
+        {
+            ConnectionStatus.Connected => StatusDotTone.Success,
+            ConnectionStatus.Error => StatusDotTone.Danger,
+            _ => StatusDotTone.Neutral
+        };
+    }
+
+    private void OnThemeToggled(bool isDark)
+    {
+        AppConfig cfg = State.Config;
+        cfg.Appearance.ColorMode = isDark ? "dark" : "light";
+        State.SaveConfig(cfg);
+    }
+}

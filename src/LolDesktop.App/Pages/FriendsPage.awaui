@@ -1,0 +1,690 @@
+@namespace LolDesktop.App.Shell.Pages
+
+<div class="lol-page">
+    @{
+        int stateRev = State.StateRev.Value;
+        int friendsRev = State.FriendsRev.Value;
+        _ = _rev.Value;
+        ScheduleReloadIfNeeded(stateRev, friendsRev);
+
+        var snap = _friends.Value;
+        var allFriends = snap?.Friends ?? [];
+        var deleted = _deleted.Value;
+        var groupMeta = (snap?.Groups ?? [])
+            .GroupBy(g => g.Id)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        string statusFilter = _statusFilter.Value;
+        string q = _search.Value.Trim();
+        var visible = allFriends
+            .Where(f => statusFilter switch
+            {
+                "online" => !string.Equals(f.Availability, "offline", StringComparison.OrdinalIgnoreCase),
+                "spectatable" => f.CanSpectate,
+                _ => true
+            })
+            .Where(f => string.IsNullOrEmpty(q) || f.RiotId.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        int onlineCount = allFriends.Count(f => !string.Equals(f.Availability, "offline", StringComparison.OrdinalIgnoreCase));
+        int spectatableCount = allFriends.Count(f => f.CanSpectate);
+
+        var validSelected = _selectedIds.Where(id => allFriends.Any(f => f.Id == id)).ToList();
+        int visibleSelectedCount = visible.Count(f => _selectedIds.Contains(f.Id));
+        bool allVisibleSelected = visible.Count > 0 && visibleSelectedCount == visible.Count;
+        bool someVisibleSelected = visibleSelectedCount > 0 && visibleSelectedCount < visible.Count;
+
+        var grouped = visible
+            .GroupBy(f => f.GroupId)
+            .Select(g =>
+            {
+                FriendGroup? meta = groupMeta.TryGetValue(g.Key, out var gm) ? gm : null;
+                FriendRecord first = g.First();
+                string rawName = meta?.Name ?? first.GroupName ?? "";
+                string displayName = NormalizeGroupName(rawName);
+                int priority = meta?.Priority ?? first.GroupPriority;
+                return (GroupId: g.Key, Name: displayName, Priority: priority, Friends: g.OrderByDescending(f => f.CanSpectate).ThenBy(f => f.GameStatus == "inGame" ? 0 : f.Availability == "offline" ? 2 : 1).ThenBy(f => f.RiotId, StringComparer.OrdinalIgnoreCase).ToList());
+            })
+            .OrderByDescending(g => g.Priority)
+            .ThenBy(g => g.Name == "综合" ? 1 : 0)
+            .ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        bool spectateEmpty = string.IsNullOrWhiteSpace(_spectateInput.Value);
+    }
+
+    <ScrollPane Class="lol-scroll">
+        <div class="lol-page-pad">
+            <!-- Header -->
+            <div class="lol-row-between flex-wrap gap-2">
+                <div class="lol-col-tight">
+                    <div class="lol-row-tight flex-wrap">
+                        <text class="lol-h1">好友与观战</text>
+                        <div class="lol-tag"><text>共 @allFriends.Count 人</text></div>
+                        <div class="lol-tag lol-tag-info"><text>在线 @onlineCount 人</text></div>
+                        <div class="@(spectatableCount > 0 ? "lol-tag lol-tag-positive" : "lol-tag")">
+                            <text>可观战 @spectatableCount 人</text>
+                        </div>
+                    </div>
+                    <text class="lol-caption">按分组管理好友、限流补齐最近对局时间、两步确认清理与本机软删除回收站。</text>
+                </div>
+                <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" Disabled="@_loading.Value" OnClick="@(_ => Reload())">
+                    <Icon Document="@ArcIcons.RefreshCw" Size="13px" />
+                    <text>@(_loading.Value ? "刷新中…" : "刷新")</text>
+                </Button>
+            </div>
+
+            <!-- Inline Quick Spectate Bar -->
+            <div class="lol-panel-muted py-2 px-3">
+                <div class="lol-row flex-wrap gap-2">
+                    <div class="lol-row-tight shrink-0">
+                        <Icon Document="@ArcIcons.Play" Size="13px" />
+                        <text class="lol-h3 lol-nowrap">观战任意玩家</text>
+                    </div>
+                    <div class="lol-grow min-w-0">
+                        <SearchField Value="@_spectateInput.Value"
+                                     ValueChanged="@(v => _spectateInput.Value = v)"
+                                     OnSubmit="@(_ => SpectateQuery(_spectateInput.Value))"
+                                     Placeholder="输入 名字#编号，例如 留灯给你#SUP（按 Enter 发起观战）"
+                                     Size="ControlSize.Small" />
+                    </div>
+                    <Button Variant="ButtonVariant.Primary"
+                            Size="ControlSize.Small"
+                            Disabled="@spectateEmpty"
+                            OnClick="@(_ => SpectateQuery(_spectateInput.Value))">
+                        <Icon Document="@ArcIcons.Play" Size="13px" />
+                        <text>发起观战</text>
+                    </Button>
+                </div>
+            </div>
+
+            <!-- Grouped Friends List with Filter, Batch Select & ConfirmActionButton -->
+            <div class="lol-panel gap-3">
+                <div class="lol-row-between flex-wrap gap-2">
+                    <div class="lol-row flex-wrap">
+                        <SegmentedControl Size="ControlSize.Small"
+                                          Options="@_statusFilterOptions"
+                                          Value="@statusFilter"
+                                          ValueChanged="@(v => _statusFilter.Value = v)" />
+                        <text class="lol-caption">当前 @visible.Count 人</text>
+                        <Checkbox Label="全选当前"
+                                  Checked="@allVisibleSelected"
+                                  Indeterminate="@someVisibleSelected"
+                                  Disabled="@(visible.Count == 0)"
+                                  CheckedChanged="@(v => ToggleSelectAllVisible(visible, v))" />
+                        @if (validSelected.Count > 0)
+                        {
+                            <div class="lol-tag lol-tag-accent"><text>已选 @validSelected.Count 人</text></div>
+                        }
+                    </div>
+                    <div class="lol-row flex-wrap">
+                        @if (_lastGameRunning.Value)
+                        {
+                            <text class="lol-caption">补齐对局时间 @_lastGameDone.Value/@_lastGameTotal.Value…</text>
+                        }
+                        else if (!string.IsNullOrEmpty(_lastGameNotice.Value))
+                        {
+                            <text class="lol-caption lol-amber">@_lastGameNotice.Value</text>
+                        }
+                        <Input Value="@_search.Value"
+                               ValueChanged="@(v => _search.Value = v)"
+                               Placeholder="筛选好友昵称…"
+                               Size="ControlSize.Small"
+                               Class="w-56" />
+                    </div>
+                </div>
+
+                @if (validSelected.Count > 0)
+                {
+                    <div class="lol-panel-muted lol-row-between flex-wrap gap-2">
+                        <text class="lol-caption">已勾选 @validSelected.Count 位好友，删除后仅保存在本机回收站，无法静默恢复。</text>
+                        <div class="lol-row-tight flex-wrap">
+                            <ConfirmActionButton @key="@($"batch-del-{validSelected.Count}")"
+                                                 Label="@($"批量删除 ({validSelected.Count})")"
+                                                 ConfirmLabel="@($"确认删除 ({validSelected.Count})")"
+                                                 Icon="@ArcIcons.Trash2"
+                                                 Variant="ButtonVariant.Danger"
+                                                 Size="ControlSize.Small"
+                                                 Disabled="@_deleting.Value"
+                                                 OnConfirm="@(() => ExecuteBatchDelete(validSelected))" />
+                            <Button Variant="ButtonVariant.Ghost"
+                                    Size="ControlSize.Small"
+                                    Disabled="@_deleting.Value"
+                                    OnClick="@(_ => ClearSelection())">
+                                <text>取消选择</text>
+                            </Button>
+                        </div>
+                    </div>
+                }
+
+                @if (grouped.Count == 0)
+                {
+                    <EmptyStateView Icon="@ArcIcons.Users"
+                                    Title="@(string.IsNullOrEmpty(q) && statusFilter == "all" ? "当前无好友数据" : "没有符合筛选条件的好友")"
+                                    Description="@(string.IsNullOrEmpty(q) && statusFilter == "all" ? "未连接客户端或好友列表为空，可尝试刷新。" : $"当前筛选下无匹配记录{(string.IsNullOrEmpty(q) ? "" : $"（关键词：{q}）")}。")"
+                                    ActionLabel="@(statusFilter != "all" || !string.IsNullOrEmpty(q) ? "重置筛选" : "重新加载")"
+                                    OnAction="@(() => { if (statusFilter != "all" || !string.IsNullOrEmpty(q)) { _statusFilter.Value = "all"; _search.Value = ""; } else { Reload(); } })" />
+                }
+                else
+                {
+                    <div class="lol-col gap-3">
+                        @foreach (var grp in grouped)
+                        {
+                            int gId = grp.GroupId;
+                            int gSpec = grp.Friends.Count(f => f.CanSpectate);
+                            <div @key="@($"grp-{gId}")" class="lol-col gap-1.5">
+                                <div class="lol-row-between">
+                                    <div class="lol-row-tight">
+                                        <text class="lol-h3">@grp.Name</text>
+                                        <div class="lol-tag"><text>@grp.Friends.Count 人</text></div>
+                                        @if (gSpec > 0)
+                                        {
+                                            <div class="lol-tag lol-tag-positive"><text>可观战 @gSpec</text></div>
+                                        }
+                                    </div>
+                                    <text class="lol-caption lol-mono">优先级 @grp.Priority</text>
+                                </div>
+
+                                @foreach (var f in grp.Friends)
+                                {
+                                    string fid = f.Id;
+                                    string fPuuid = f.Puuid;
+                                    bool isSelected = _selectedIds.Contains(fid);
+                                    bool inGame = string.Equals(f.GameStatus, "inGame", StringComparison.OrdinalIgnoreCase);
+                                    bool isOffline = string.Equals(f.Availability, "offline", StringComparison.OrdinalIgnoreCase);
+                                    string presenceLine = BuildPresenceLine(f, inGame);
+                                    string? rankChip = !string.IsNullOrWhiteSpace(f.PresenceRankTier)
+                                        ? FormatUtils.RankShort(f.PresenceRankTier, f.PresenceRankDivision)
+                                        : null;
+                                    bool hasRankBadge = !string.IsNullOrWhiteSpace(rankChip) && rankChip != "未定级";
+                                    string trimmedPresence = presenceLine.Trim();
+                                    string? trimmedSummary = f.PresenceSummary?.Trim();
+                                    bool isDuplicateRankChip = hasRankBadge && (
+                                        string.Equals(trimmedPresence, rankChip!.Trim(), StringComparison.OrdinalIgnoreCase)
+                                        || string.Equals(trimmedSummary, rankChip.Trim(), StringComparison.OrdinalIgnoreCase)
+                                        || string.Equals(trimmedPresence, FormatUtils.RankLabel(new RankQueueSummary("", f.PresenceRankTier ?? "", f.PresenceRankDivision ?? "", 0, 0, 0)).Trim(), StringComparison.OrdinalIgnoreCase)
+                                        || (f.PresenceChampionId is null && string.IsNullOrWhiteSpace(f.PresenceQueue)));
+                                    bool showPresenceChip = !string.IsNullOrWhiteSpace(presenceLine) && !isDuplicateRankChip;
+
+                                    <div @key="fid" class="lol-row-between lol-panel-muted py-1.5 px-3 flex-wrap">
+                                        <div class="lol-row min-w-0 lol-grow">
+                                            <Checkbox Checked="@isSelected"
+                                                      CheckedChanged="@(v => ToggleSelectOne(fid, v))" />
+                                            <AssetIcon Backend="@State.Backend"
+                                                       Kind="profile"
+                                                       AssetId="@(f.Icon > 0 ? f.Icon : DomainConstants.DefaultProfileIconId)"
+                                                       Label="@f.GameName"
+                                                       Size="md"
+                                                       Round="true" />
+                                            <div class="lol-col-tight min-w-0">
+                                                <div class="lol-row-tight flex-wrap">
+                                                    <text class="lol-h3 lol-truncate">@f.RiotId</text>
+                                                    <div class="@(inGame ? "lol-tag lol-tag-positive" : isOffline ? "lol-tag" : "lol-tag lol-tag-info")">
+                                                        <text>@(inGame ? "游戏中" : isOffline ? "离线" : "在线")</text>
+                                                    </div>
+                                                    @if (f.PresenceChampionId is > 0)
+                                                    {
+                                                        <AssetIcon Backend="@State.Backend"
+                                                                   Kind="champion"
+                                                                   AssetId="@f.PresenceChampionId.Value"
+                                                                   Label="@(f.PresenceChampionName ?? "")"
+                                                                   Size="xs" />
+                                                    }
+                                                    @if (showPresenceChip)
+                                                    {
+                                                        <div class="lol-friend-presence-chip">
+                                                            <text class="lol-truncate">@presenceLine</text>
+                                                        </div>
+                                                    }
+                                                    @if (hasRankBadge)
+                                                    {
+                                                        <div class="lol-tag lol-tag-info">
+                                                            <text class="lol-mono">@rankChip</text>
+                                                        </div>
+                                                    }
+                                                    @if (f.CanSpectate)
+                                                    {
+                                                        <div class="lol-tag lol-tag-accent"><text>可观战</text></div>
+                                                    }
+                                                </div>
+                                                <text class="lol-caption">最近对局：@FormatUtils.RelativeTime(f.LastGameAt) · 好友始于 @(f.FriendsSince is null ? "—" : f.FriendsSince[..Math.Min(10, f.FriendsSince.Length)])</text>
+                                            </div>
+                                        </div>
+
+                                        <div class="lol-row-tight shrink-0">
+                                            @if (f.CanSpectate)
+                                            {
+                                                <Button Variant="ButtonVariant.Secondary"
+                                                        Size="ControlSize.Small"
+                                                        OnClick="@(_ => SpectatePuuid(fPuuid))">
+                                                    <Icon Document="@ArcIcons.Play" Size="12px" />
+                                                    <text>观战</text>
+                                                </Button>
+                                            }
+                                            else
+                                            {
+                                                <text class="lol-caption lol-nowrap">不可观战</text>
+                                            }
+
+                                            <ConfirmActionButton @key="@($"del-{fid}")"
+                                                                 Label="删除"
+                                                                 ConfirmLabel="确认删除"
+                                                                 Icon="@ArcIcons.Trash2"
+                                                                 Variant="ButtonVariant.Ghost"
+                                                                 Size="ControlSize.Small"
+                                                                 Disabled="@_deleting.Value"
+                                                                 OnConfirm="@(() => DeleteOneConfirmed(fid))" />
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+
+            <!-- Recycle Bin with Avatars & ConfirmActionButton -->
+            <div class="lol-panel gap-2">
+                <div class="lol-row-between">
+                    <text class="lol-h2">回收站（已删除好友存档 · @deleted.Count 人）</text>
+                    <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => _showBin.Value = !_showBin.Peek())">
+                        <text>@(_showBin.Value ? "收起" : "展开")</text>
+                    </Button>
+                </div>
+                <text class="lol-caption">删除好友是单方面的，无法静默恢复；点击「重新加回」会发送好友申请（需对方同意），「移除记录」需要二次确认。</text>
+
+                @if (_showBin.Value)
+                {
+                    @if (deleted.Count == 0)
+                    {
+                        <text class="lol-caption">回收站为空。</text>
+                    }
+                    else
+                    {
+                        <div class="lol-col gap-1.5">
+                            @foreach (var df in deleted)
+                            {
+                                string did = df.Id;
+                                <div @key="@($"bin-{did}")" class="lol-row-between lol-panel-muted py-1.5 px-3 flex-wrap">
+                                    <div class="lol-row">
+                                        <AssetIcon Backend="@State.Backend"
+                                                   Kind="profile"
+                                                   AssetId="@(df.Icon > 0 ? df.Icon : DomainConstants.DefaultProfileIconId)"
+                                                   Label="@df.GameName"
+                                                   Size="md"
+                                                   Round="true" />
+                                        <div class="lol-col-tight">
+                                            <text class="lol-h3">@df.RiotId</text>
+                                            <text class="lol-caption">删除时间：@FormatUtils.RelativeTime(df.DeletedAt)</text>
+                                        </div>
+                                    </div>
+                                    <div class="lol-row-tight">
+                                        <Button Variant="ButtonVariant.Secondary"
+                                                Size="ControlSize.Small"
+                                                OnClick="@(_ => Restore(did))">
+                                            <text>重新加回</text>
+                                        </Button>
+                                        <ConfirmActionButton @key="@($"bin-rm-{did}")"
+                                                             Label="移除记录"
+                                                             ConfirmLabel="确认移除"
+                                                             Variant="ButtonVariant.Ghost"
+                                                             Size="ControlSize.Small"
+                                                             OnConfirm="@(() => RemoveDeletedConfirmed(did))" />
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                }
+            </div>
+        </div>
+    </ScrollPane>
+</div>
+
+@code {
+    public AppState State { get; set; } = null!;
+
+    private readonly State<FriendToolsSnapshot?> _friends = new((FriendToolsSnapshot?)null);
+    private readonly State<IReadOnlyList<DeletedFriendRecord>> _deleted = new([]);
+    private readonly State<string> _statusFilter = new("all");
+    private readonly State<string> _search = new("");
+    private readonly State<string> _spectateInput = new("");
+    private readonly State<bool> _showBin = new(false);
+    private readonly State<bool> _loading = new(false);
+    private readonly State<bool> _deleting = new(false);
+    private readonly State<bool> _lastGameRunning = new(false);
+    private readonly State<int> _lastGameDone = new(0);
+    private readonly State<int> _lastGameTotal = new(0);
+    private readonly State<string?> _lastGameNotice = new((string?)null);
+    private readonly State<int> _rev = new(0);
+
+    private readonly HashSet<string> _selectedIds = new(StringComparer.Ordinal);
+    private CancellationTokenSource? _lastGameCts;
+    private int _loadedStateRev = -1;
+    private int _loadedFriendsRev = -1;
+    private bool _unmounted;
+
+    private static readonly List<SegmentedOption> _statusFilterOptions =
+    [
+        new("all", "全部"),
+        new("online", "在线"),
+        new("spectatable", "可观战")
+    ];
+
+    protected override void OnMount()
+    {
+        _unmounted = false;
+        _loadedStateRev = State.StateRev.Peek();
+        _loadedFriendsRev = State.FriendsRev.Peek();
+        Reload();
+    }
+
+    protected override void OnUnmount()
+    {
+        _unmounted = true;
+        CancelLastGameLoader();
+    }
+
+    private void ScheduleReloadIfNeeded(int stateRev, int friendsRev)
+    {
+        if (_loadedStateRev == stateRev && _loadedFriendsRev == friendsRev) return;
+        _loadedStateRev = stateRev;
+        _loadedFriendsRev = friendsRev;
+        if (!_loading.Peek())
+            UiDispatcher.Post(Reload);
+    }
+
+    private void CancelLastGameLoader()
+    {
+        _lastGameCts?.Cancel();
+        _lastGameCts?.Dispose();
+        _lastGameCts = null;
+    }
+
+    private static string NormalizeGroupName(string raw)
+    {
+        string trimmed = (raw ?? "").Trim();
+        if (trimmed.Length == 0 || string.Equals(trimmed, "**Default", StringComparison.OrdinalIgnoreCase))
+            return "综合";
+        return trimmed;
+    }
+
+    private static string BuildPresenceLine(FriendRecord f, bool inGame)
+    {
+        if (inGame && f.PresenceGameStartMs is { } startMs && startMs > 0)
+        {
+            var parts = new List<string>(3);
+            if (!string.IsNullOrWhiteSpace(f.PresenceQueue)) parts.Add(f.PresenceQueue);
+            if (!string.IsNullOrWhiteSpace(f.PresenceChampionName)) parts.Add(f.PresenceChampionName);
+            else if (f.PresenceChampionId is > 0) parts.Add($"英雄 {f.PresenceChampionId.Value}");
+
+            long diffMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - startMs;
+            if (diffMs >= 0 && diffMs < TimeSpan.FromHours(4).TotalMilliseconds)
+            {
+                int mins = (int)(diffMs / 60_000L);
+                parts.Add(mins <= 0 ? "刚刚开局" : $"{mins}分钟");
+            }
+            if (parts.Count > 0) return string.Join(" · ", parts);
+        }
+
+        if (!string.IsNullOrWhiteSpace(f.PresenceSummary))
+            return f.PresenceSummary;
+
+        var fallback = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(f.PresenceQueue)) fallback.Add(f.PresenceQueue);
+        if (!string.IsNullOrWhiteSpace(f.PresenceChampionName)) fallback.Add(f.PresenceChampionName);
+        return string.Join(" · ", fallback);
+    }
+
+    private void Reload()
+    {
+        if (_unmounted) return;
+        CancelLastGameLoader();
+        _loading.Value = true;
+        _lastGameRunning.Value = false;
+        _lastGameNotice.Value = null;
+        ILolBackend backend = State.Backend;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var f = await backend.GetFriendsAsync().ConfigureAwait(false);
+                var d = await backend.GetDeletedFriendsAsync().ConfigureAwait(false);
+                if (_unmounted) return;
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted) return;
+                    var existingIds = f.Friends.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
+                    _selectedIds.IntersectWith(existingIds);
+
+                    _friends.Value = f;
+                    _deleted.Value = d;
+                    _loading.Value = false;
+                    _rev.Value++;
+                    StartSequentialLastGameLoader(backend, f.Friends);
+                });
+            }
+            catch (Exception ex)
+            {
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted) return;
+                    _loading.Value = false;
+                    AppHost.Toast("刷新好友失败", ex.Message, ToastTone.Warning);
+                });
+            }
+        });
+    }
+
+    private void StartSequentialLastGameLoader(ILolBackend backend, IReadOnlyList<FriendRecord> friends)
+    {
+        CancelLastGameLoader();
+        var missing = friends
+            .Where(f => string.IsNullOrWhiteSpace(f.LastGameAt) && !string.IsNullOrWhiteSpace(f.Puuid))
+            .Select(f => f.Puuid)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (missing.Count == 0) return;
+
+        var cts = new CancellationTokenSource();
+        _lastGameCts = cts;
+        CancellationToken ct = cts.Token;
+
+        _lastGameRunning.Value = true;
+        _lastGameDone.Value = 0;
+        _lastGameTotal.Value = missing.Count;
+        _lastGameNotice.Value = null;
+
+        _ = Task.Run(async () =>
+        {
+            int done = 0;
+            try
+            {
+                for (int i = 0; i < missing.Count; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (i > 0) await Task.Delay(350, ct).ConfigureAwait(false);
+                    string puuid = missing[i];
+                    string? lastAt = await backend.GetFriendLastGameAsync(puuid, force: false, ct).ConfigureAwait(false);
+                    done++;
+                    if (ct.IsCancellationRequested || _unmounted) break;
+
+                    int capturedDone = done;
+                    UiDispatcher.Post(() =>
+                    {
+                        if (_unmounted || ct.IsCancellationRequested) return;
+                        _lastGameDone.Value = capturedDone;
+                        if (!string.IsNullOrWhiteSpace(lastAt) && _friends.Peek() is { } cur)
+                        {
+                            var updated = cur.Friends
+                                .Select(fr => string.Equals(fr.Puuid, puuid, StringComparison.OrdinalIgnoreCase)
+                                    ? fr with { LastGameAt = lastAt }
+                                    : fr)
+                                .ToList();
+                            _friends.Value = cur with { Friends = updated };
+                        }
+                        _rev.Value++;
+                    });
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch
+            {
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted || ct.IsCancellationRequested) return;
+                    _lastGameNotice.Value = "最近对局时间查询受限，已自动暂停";
+                });
+            }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    if (!_unmounted && ReferenceEquals(_lastGameCts, cts))
+                        _lastGameRunning.Value = false;
+                });
+            }
+        });
+    }
+
+    private void ToggleSelectOne(string id, bool checkedVal)
+    {
+        if (checkedVal) _selectedIds.Add(id);
+        else _selectedIds.Remove(id);
+        _rev.Value++;
+    }
+
+    private void ToggleSelectAllVisible(IReadOnlyList<FriendRecord> visible, bool selectAll)
+    {
+        if (selectAll)
+        {
+            foreach (var f in visible) _selectedIds.Add(f.Id);
+        }
+        else
+        {
+            foreach (var f in visible) _selectedIds.Remove(f.Id);
+        }
+        _rev.Value++;
+    }
+
+    private void ClearSelection()
+    {
+        _selectedIds.Clear();
+        _rev.Value++;
+    }
+
+    private void ExecuteBatchDelete(IReadOnlyList<string> ids)
+    {
+        if (ids.Count == 0 || _deleting.Peek()) return;
+        _deleting.Value = true;
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var res = await backend.DeleteFriendsAsync(ids).ConfigureAwait(false);
+                AppHost.Toast("批量删除好友", $"成功 {res.Deleted}，失败 {res.Failed}", res.Failed > 0 ? ToastTone.Warning : ToastTone.Success);
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted) return;
+                    _selectedIds.Clear();
+                    _deleting.Value = false;
+                    Reload();
+                });
+            }
+            catch (Exception ex)
+            {
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted) return;
+                    _deleting.Value = false;
+                    AppHost.Toast("批量删除失败", ex.Message, ToastTone.Warning);
+                });
+            }
+        });
+    }
+
+    private void DeleteOneConfirmed(string id)
+    {
+        if (_deleting.Peek()) return;
+        _deleting.Value = true;
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var res = await backend.DeleteFriendsAsync([id]).ConfigureAwait(false);
+                AppHost.Toast("删除好友", $"成功 {res.Deleted}，失败 {res.Failed}", res.Failed > 0 ? ToastTone.Warning : ToastTone.Success);
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted) return;
+                    _selectedIds.Remove(id);
+                    _deleting.Value = false;
+                    Reload();
+                });
+            }
+            catch (Exception ex)
+            {
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted) return;
+                    _deleting.Value = false;
+                    AppHost.Toast("删除好友失败", ex.Message, ToastTone.Warning);
+                });
+            }
+        });
+    }
+
+    private void Restore(string id)
+    {
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            var res = await backend.RestoreFriendAsync(id, addBack: true).ConfigureAwait(false);
+            AppHost.Toast(res.Ok ? "已处理" : "操作失败", res.Reason, res.Ok ? ToastTone.Success : ToastTone.Warning);
+            UiDispatcher.Post(Reload);
+        });
+    }
+
+    private void RemoveDeletedConfirmed(string id)
+    {
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            bool ok = await backend.DeleteDeletedFriendAsync(id).ConfigureAwait(false);
+            AppHost.Toast(ok ? "已移除记录" : "移除失败", ok ? "已从本地回收站永久移除" : "未找到该记录或移除出错", ok ? ToastTone.Success : ToastTone.Warning);
+            UiDispatcher.Post(() =>
+            {
+                if (_unmounted) return;
+                Reload();
+            });
+        });
+    }
+
+    private void SpectatePuuid(string puuid)
+    {
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            var res = await backend.SpectateAsync(puuid: puuid).ConfigureAwait(false);
+            AppHost.Toast(res.Ok ? "观战已发起" : "观战失败", res.Reason, res.Ok ? ToastTone.Success : ToastTone.Warning);
+        });
+    }
+
+    private void SpectateQuery(string query)
+    {
+        string trimmed = (query ?? "").Trim();
+        if (trimmed.Length == 0)
+        {
+            AppHost.Toast("请输入玩家信息", "格式为 名字#编号，例如 留灯给你#SUP", ToastTone.Warning);
+            return;
+        }
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            var res = await backend.SpectateAsync(query: trimmed).ConfigureAwait(false);
+            AppHost.Toast(res.Ok ? "观战已发起" : "观战失败", res.Reason, res.Ok ? ToastTone.Success : ToastTone.Warning);
+        });
+    }
+}

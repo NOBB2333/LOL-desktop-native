@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LolDesktop.Core/LolDesktop.Core.csproj" />
+    <ProjectReference Include="../LolDesktop.Lcu/LolDesktop.Lcu.csproj" />
+    <ProjectReference Include="../LolDesktop.Platform/LolDesktop.Platform.csproj" />
+  </ItemGroup>
+</Project>

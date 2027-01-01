@@ -1,0 +1,673 @@
+@namespace LolDesktop.App.Shell.Pages
+
+<div class="lol-page">
+    @{
+        _ = State.StateRev.Value;
+        _ = _rev.Value;
+        UiPreferences prefs = State.Preferences.Value;
+        string mode = _mode.Value;
+        string viewMode = prefs.ChampionViewMode is "grid" ? "grid" : "list";
+        string? localPlatform = State.Connection.Value.PlatformId;
+        bool followPlatform = !prefs.StatsRegionPinned;
+        string effectiveRegion = followPlatform && !string.IsNullOrWhiteSpace(localPlatform)
+            ? ChampionStatsScope.RegionForPlatform(localPlatform)
+            : (string.IsNullOrWhiteSpace(prefs.StatsRegion) ? ChampionStatsScope.FallbackRegion : prefs.StatsRegion);
+        string effectiveTier = string.IsNullOrWhiteSpace(prefs.StatsTier) ? ChampionStatsScope.FallbackTier : prefs.StatsTier;
+
+        EnsureLoaded(mode, effectiveRegion, effectiveTier);
+
+        string roleFilter = _roleFilter.Value;
+        string sortBy = _sortBy.Value;
+        var filtered = _champions.Value
+            .Where(c => ChampionNicknames.Matches(c.Name, c.Alias, _search.Value))
+            .Where(c => _tierFilter.Value == "all" || string.Equals(c.Tier, _tierFilter.Value, StringComparison.OrdinalIgnoreCase))
+            .Where(c => roleFilter == "all" || MatchesRole(c.Roles, roleFilter))
+            .ToList();
+
+        List<ChampionOverview> list = sortBy switch
+        {
+            "pickRate" => filtered.OrderByDescending(c => c.PickRate).ToList(),
+            "banRate" => filtered.OrderByDescending(c => c.BanRate).ToList(),
+            "kda" => filtered.OrderByDescending(c => c.Kda).ToList(),
+            "tier" => filtered.OrderBy(c => TierRank(c.Tier)).ThenByDescending(c => c.WinRate).ToList(),
+            "name" => filtered.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList(),
+            _ => filtered.OrderByDescending(c => c.WinRate).ToList()
+        };
+
+        int? openId = _openChampionId.Value;
+        ChampionOverview? openChamp = openId is { } oid ? _champions.Value.FirstOrDefault(c => c.Id == oid) : null;
+        var aramMap = _aramBalances.Value;
+        var champNamesMap = _champNamesMap.Value;
+        string drawerTab = _drawerTab.Value;
+        string mayhemRarity = _mayhemRarityFilter.Value;
+        var mayhemAll = _mayhemRankings.Value;
+        var mayhemFiltered = mayhemRarity == "all"
+            ? mayhemAll
+            : mayhemAll.Where(a => string.Equals(a.Rarity, mayhemRarity, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    <ScrollPane Class="lol-scroll">
+        <div class="lol-page-pad">
+            <div class="lol-panel gap-2">
+                <div class="lol-row-between flex-wrap">
+                    <div class="lol-col-tight">
+                        <div class="lol-row-tight">
+                            <text class="lol-h1">英雄与技能库</text>
+                            <div class="lol-pill"><text class="lol-mono">@list.Count / @_champions.Value.Count 位</text></div>
+                        </div>
+                        <text class="lol-caption">已内置 @ChampionNicknames.Count 位英雄俗称搜索（如输入「瞎」「狐狸」「牛头」）；统计来自 OP.GG，技能详情来自 LCU + CommunityDragon。</text>
+                    </div>
+                    <div class="lol-row-tight">
+                        <SegmentedControl Size="ControlSize.Small"
+                                          Options="@_modeOptions"
+                                          Value="@mode"
+                                          ValueChanged="@(v => SwitchMode(v, effectiveRegion, effectiveTier))" />
+                        <SegmentedControl Size="ControlSize.Small"
+                                          Options="@_viewOptions"
+                                          Value="@viewMode"
+                                          ValueChanged="@(v => State.UpdatePreferences(p => p with { ChampionViewMode = v }))" />
+                        <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" Disabled="@_loading.Value" OnClick="@(_ => Reload(mode, effectiveRegion, effectiveTier))">
+                            <text>@(_loading.Value ? "刷新中…" : "刷新")</text>
+                        </Button>
+                    </div>
+                </div>
+
+                <!-- Filter Row 1: Search + Region + Tier Scope + Follow-local -->
+                <div class="lol-row-wrap">
+                    <Input Value="@_search.Value" ValueChanged="@(v => _search.Value = v)" Placeholder="搜索英雄名、英文名或俗称…" Size="ControlSize.Small" Class="w-56" />
+                    <Select Size="ControlSize.Small" Class="w-36" Options="@_regionOptions" Value="@effectiveRegion" ValueChanged="@(v => OnRegionChanged(v, mode, effectiveTier))" />
+                    <Select Size="ControlSize.Small" Class="w-32" Disabled="@(mode == "arena")" Options="@_tierScopeOptions" Value="@(mode == "arena" ? "all" : effectiveTier)" ValueChanged="@(v => OnTierScopeChanged(v, mode, effectiveRegion))" />
+                    <Switch Label="@(followPlatform ? $"跟随本机大区 ({FormatUtils.RegionLabel(localPlatform)})" : "手动锁定大区")"
+                            Checked="@followPlatform"
+                            CheckedChanged="@(v => ToggleFollowPlatform(v, mode, effectiveRegion, effectiveTier))" />
+                </div>
+
+                <!-- Filter Row 2: Position + Sort + Tier T1–T5 -->
+                <div class="lol-row-wrap">
+                    <Select Size="ControlSize.Small" Class="w-32" Options="@_roleOptions" Value="@roleFilter" ValueChanged="@(v => _roleFilter.Value = v)" />
+                    <Select Size="ControlSize.Small" Class="w-32" Options="@_sortOptions" Value="@sortBy" ValueChanged="@(v => _sortBy.Value = v)" />
+                    <SegmentedControl Size="ControlSize.Small" Options="@_tierFilterOptions" Value="@_tierFilter.Value" ValueChanged="@(v => _tierFilter.Value = v)" />
+                </div>
+
+                @if (mode == "arena")
+                {
+                    <text class="lol-caption">说明：OP.GG 斗魂竞技场统计固定采用全分段口径（all）；点击英雄可查看强化推荐、平均名次与吃鸡率。</text>
+                }
+                else if (mode == "aram")
+                {
+                    <text class="lol-caption">说明：已同步 OP.GG 大乱斗 9 项平衡修正（承受伤害降低视为加强，升高视为削弱）。</text>
+                }
+                else if (mode == "mayhem")
+                {
+                    <text class="lol-caption">说明：海克斯大乱斗强化梯队与出装推荐来自 101.qq.com；点击英雄可查看专属强化与天命武器推荐。</text>
+                }
+            </div>
+
+            @if (mode == "mayhem")
+            {
+                <div class="lol-panel gap-2">
+                    <div class="lol-row-between flex-wrap gap-2">
+                        <div class="lol-row-tight">
+                            <text class="lol-h2">海克斯强化梯队榜</text>
+                            <div class="lol-pill lol-pill-gold"><text class="lol-mono">@mayhemFiltered.Count / @mayhemAll.Count 项</text></div>
+                        </div>
+                        <div class="lol-row-tight flex-wrap">
+                            <SegmentedControl Size="ControlSize.Small"
+                                              Options="@_mayhemRarityOptions"
+                                              Value="@mayhemRarity"
+                                              ValueChanged="@(v => _mayhemRarityFilter.Value = v)" />
+                            <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => _showMayhemRankings.Value = !_showMayhemRankings.Peek())">
+                                <text>@(_showMayhemRankings.Value ? "收起梯队榜" : "展开梯队榜")</text>
+                            </Button>
+                        </div>
+                    </div>
+
+                    @if (_showMayhemRankings.Value)
+                    {
+                        @if (_loading.Value && mayhemAll.Count == 0)
+                        {
+                            <text class="lol-caption">正在同步 101.qq.com 海克斯强化梯队榜…</text>
+                        }
+                        else if (mayhemFiltered.Count == 0)
+                        {
+                            <text class="lol-caption">当前稀有度暂无海克斯强化排行数据。</text>
+                        }
+                        else
+                        {
+                            <div class="lol-aug-grid">
+                                @foreach (var item in mayhemFiltered)
+                                {
+                                    int aid = item.AugmentId;
+                                    string rCls = MayhemRarityCardClass(item.Rarity);
+                                    string tCls = MayhemRarityTagClass(item.Rarity);
+                                    string rLabel = MayhemRarityLabel(item.Rarity);
+                                    <div @key="@($"mayhem-rk-{aid}")" class="@rCls">
+                                        <div class="lol-row-between gap-2">
+                                            <div class="lol-row-tight min-w-0">
+                                                <div class="@tCls"><text>@rLabel</text></div>
+                                                <text class="lol-h3 lol-truncate">@(string.IsNullOrWhiteSpace(item.Name) ? $"强化 #{aid}" : item.Name)</text>
+                                            </div>
+                                            <div class="lol-tag lol-tag-accent"><text class="lol-mono">@item.Tier</text></div>
+                                        </div>
+                                        <div class="lol-row-wrap" style="gap:6px;">
+                                            <text class="@(item.WinRate >= 0.5 ? "lol-caption lol-mono lol-win" : "lol-caption lol-mono lol-red")">胜率 @((item.WinRate * 100).ToString("F1"))%</text>
+                                            <text class="lol-caption lol-mono">选取 @((item.PickRate * 100).ToString("F1"))%</text>
+                                            <text class="lol-caption lol-mono">@item.Games.ToString("N0") 场</text>
+                                        </div>
+                                        @if (item.TopChampions.Count > 0)
+                                        {
+                                            <div class="lol-row-tight flex-wrap">
+                                                <text class="lol-caption">适配</text>
+                                                @foreach (int topCid in item.TopChampions.Take(4))
+                                                {
+                                                    int capCid = topCid;
+                                                    string topName = champNamesMap.TryGetValue(capCid, out string? tn) ? tn : $"#{capCid}";
+                                                    <div @key="@($"mayhem-rk-{aid}-c-{capCid}")"
+                                                         class="cursor-pointer"
+                                                         @onclick="@(() => OpenChampionById(capCid, roleFilter, effectiveRegion, effectiveTier, mode))">
+                                                        <AssetIcon Backend="@State.Backend" Kind="champion" AssetId="@capCid" Label="@topName" Size="xs" />
+                                                    </div>
+                                                }
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
+            }
+
+            @if (_loading.Value && !_hasLoaded)
+            {
+                <div class="lol-panel">
+                    <EmptyStateView Title="正在加载英雄数据" Description="正在同步版本梯队、胜率与大乱斗平衡系数…" />
+                </div>
+            }
+            else if (list.Count == 0)
+            {
+                <div class="lol-panel">
+                    <EmptyStateView Icon="@ArcIcons.BookOpen" Title="没有匹配的英雄" Description="请调整搜索词、位置或梯队筛选后重试。" />
+                </div>
+            }
+            else if (viewMode == "grid")
+            {
+                <div class="lol-champ-grid">
+                    @foreach (var c in list)
+                    {
+                        int cid = c.Id;
+                        bool isOpen = openId == cid;
+                        ChampionOverview capturedChamp = c;
+                        AramBalanceEntry? bal = mode == "aram" && aramMap.TryGetValue(cid, out var b) ? b : null;
+                        <div @key="cid"
+                             class="lol-panel gap-2 cursor-pointer"
+                             style="@(isOpen ? "border-color: var(--lol-accent);" : "")"
+                             @onpointerenter="@(() => ChampionAbilityPanel.Prefetch(State.Backend, capturedChamp.Id, capturedChamp.Alias))"
+                             @onclick="@(() => OpenChampion(capturedChamp, roleFilter, effectiveRegion, effectiveTier, mode))">
+                            <div class="lol-row-between">
+                                <div class="lol-row-tight min-w-0 lol-grow">
+                                    <AssetIcon Backend="@State.Backend" Kind="champion" AssetId="@cid" Label="@c.Name" Size="md" />
+                                    <div class="lol-col-tight min-w-0 lol-grow">
+                                        <div class="lol-row-tight">
+                                            <text class="lol-h3 lol-truncate">@c.Name</text>
+                                            <div class="lol-tag lol-tag-accent"><text>@c.Tier</text></div>
+                                        </div>
+                                        <text class="lol-caption lol-truncate">@string.Join(" / ", c.Roles)</text>
+                                    </div>
+                                </div>
+                                <Button Variant="@(isOpen ? ButtonVariant.Primary : ButtonVariant.Secondary)" Size="ControlSize.Small" OnClick="@(ev => { ev.StopPropagation(); ToggleChampion(capturedChamp, isOpen, roleFilter, effectiveRegion, effectiveTier, mode); })">
+                                    <text>@(isOpen ? "已打开" : "详情")</text>
+                                </Button>
+                            </div>
+
+                            <div class="lol-row-between lol-panel-muted py-1 px-2">
+                                <div class="lol-col-tight"><text class="lol-caption">胜率</text><text class="lol-caption lol-mono font-bold">@((c.WinRate * 100).ToString("F1"))%</text></div>
+                                <div class="lol-col-tight"><text class="lol-caption">登场</text><text class="lol-caption lol-mono font-bold">@((c.PickRate * 100).ToString("F1"))%</text></div>
+                                <div class="lol-col-tight"><text class="lol-caption">禁用</text><text class="lol-caption lol-mono font-bold">@((c.BanRate * 100).ToString("F1"))%</text></div>
+                                <div class="lol-col-tight"><text class="lol-caption">KDA</text><text class="lol-caption lol-mono font-bold">@c.Kda.ToString("F2")</text></div>
+                            </div>
+
+                            @if (bal is not null)
+                            {
+                                <AramBalanceChips Entry="@bal" MaxChips="4" ShowOverallBadge="true" />
+                            }
+                        </div>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="lol-col gap-2">
+                    @foreach (var c in list)
+                    {
+                        int cid = c.Id;
+                        bool isOpen = openId == cid;
+                        ChampionOverview capturedChamp = c;
+                        AramBalanceEntry? bal = mode == "aram" && aramMap.TryGetValue(cid, out var b) ? b : null;
+                        <div @key="cid"
+                             class="lol-panel gap-2 cursor-pointer"
+                             style="@(isOpen ? "border-color: var(--lol-accent);" : "")"
+                             @onpointerenter="@(() => ChampionAbilityPanel.Prefetch(State.Backend, capturedChamp.Id, capturedChamp.Alias))"
+                             @onclick="@(() => OpenChampion(capturedChamp, roleFilter, effectiveRegion, effectiveTier, mode))">
+                            <div class="lol-row-between flex-wrap">
+                                <div class="lol-row min-w-0">
+                                    <AssetIcon Backend="@State.Backend" Kind="champion" AssetId="@cid" Label="@c.Name" Size="lg" />
+                                    <div class="lol-col-tight min-w-0">
+                                        <div class="lol-row-tight flex-wrap">
+                                            <text class="lol-h2">@c.Name</text>
+                                            <text class="lol-caption">@c.Alias</text>
+                                            <div class="lol-tag lol-tag-accent"><text>@c.Tier</text></div>
+                                        </div>
+                                        <text class="lol-caption">@string.Join(" / ", c.Roles) @(ChampionNicknames.GetNicknames(c.Alias).Count > 0 ? $"· 俗称：{string.Join(" / ", ChampionNicknames.GetNicknames(c.Alias).Take(3))}" : "")</text>
+                                        @if (bal is not null)
+                                        {
+                                            <div class="pt-0.5">
+                                                <AramBalanceChips Entry="@bal" ShowOverallBadge="true" />
+                                            </div>
+                                        }
+                                    </div>
+                                </div>
+
+                                <div class="lol-row shrink-0">
+                                    <div class="lol-col-tight w-16"><text class="lol-caption">胜率</text><text class="lol-h3 lol-mono">@((c.WinRate * 100).ToString("F1"))%</text></div>
+                                    <div class="lol-col-tight w-16"><text class="lol-caption">登场</text><text class="lol-h3 lol-mono">@((c.PickRate * 100).ToString("F1"))%</text></div>
+                                    <div class="lol-col-tight w-16"><text class="lol-caption">禁用</text><text class="lol-h3 lol-mono">@((c.BanRate * 100).ToString("F1"))%</text></div>
+                                    <div class="lol-col-tight w-14"><text class="lol-caption">KDA</text><text class="lol-h3 lol-mono">@c.Kda.ToString("F2")</text></div>
+                                    <Button Variant="@(isOpen ? ButtonVariant.Primary : ButtonVariant.Secondary)" Size="ControlSize.Small" OnClick="@(ev => { ev.StopPropagation(); ToggleChampion(capturedChamp, isOpen, roleFilter, effectiveRegion, effectiveTier, mode); })">
+                                        <text>@(isOpen ? "收起详情" : "查看技能")</text>
+                                    </Button>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    </ScrollPane>
+
+    <!-- Unified Champion Detail Slide-Over Drawer (List & Grid modes, stays open across search filters) -->
+    @if (openChamp is not null)
+    {
+        <div class="lol-backdrop" @onclick="@(() => _openChampionId.Value = null)">
+            <div class="lol-drawer" @onclick="@(e => e.StopPropagation())">
+                <div class="lol-drawer-head">
+                    <div class="lol-row min-w-0">
+                        <AssetIcon Backend="@State.Backend" Kind="champion" AssetId="@openChamp.Id" Label="@openChamp.Name" Size="lg" />
+                        <div class="lol-col-tight min-w-0">
+                            <div class="lol-row-tight flex-wrap">
+                                <text class="lol-h1 lol-truncate">@openChamp.Name</text>
+                                <text class="lol-caption">@openChamp.Alias</text>
+                                <div class="lol-tag lol-tag-accent"><text>@openChamp.Tier</text></div>
+                            </div>
+                            <text class="lol-caption lol-truncate">@string.Join(" / ", openChamp.Roles) · 胜率 @((openChamp.WinRate * 100).ToString("F1"))% · KDA @openChamp.Kda.ToString("F2")</text>
+                        </div>
+                    </div>
+                    <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(ev => _openChampionId.Value = null)">
+                        <Icon Document="@ArcIcons.X" Size="15px" />
+                    </Button>
+                </div>
+
+                <div class="lol-drawer-body">
+                    <div class="lol-row-between flex-wrap gap-2">
+                        <SegmentedControl Size="ControlSize.Small"
+                                          Options="@_drawerTabOptions"
+                                          Value="@drawerTab"
+                                          ValueChanged="@(v => _drawerTab.Value = v)" />
+                        <text class="lol-caption">@(mode == "mayhem" ? "海克斯大乱斗" : mode == "arena" ? "斗魂竞技场" : mode == "aram" ? "大乱斗" : "排位峡谷") · 只读参考</text>
+                    </div>
+
+                    @if (mode == "aram" && aramMap.TryGetValue(openChamp.Id, out var gBal))
+                    {
+                        <div class="lol-panel-muted gap-1.5">
+                            <AramBalanceChips Entry="@gBal" ShowOverallBadge="true" />
+                        </div>
+                    }
+
+                    @if (drawerTab == "abilities")
+                    {
+                        @if (mode is "ranked" or "arena")
+                        {
+                            string cPos = ResolveCounterPosition(openChamp, roleFilter);
+                            string cKey = CounterKey(openChamp.Id, cPos, effectiveRegion, effectiveTier);
+                            var cEntries = GetCountersFor(openChamp.Id, cPos, effectiveRegion, effectiveTier);
+                            <div @key="@($"dc-ab-{openChamp.Id}")" class="lol-panel-muted gap-1.5">
+                                <ChampionCounterStrip Backend="@State.Backend"
+                                                      Entries="@cEntries"
+                                                      PositionLabel="@FormatUtils.PositionLabel(cPos.ToUpperInvariant())"
+                                                      Loading="@string.Equals(_loadingCounterKey.Value, cKey, StringComparison.OrdinalIgnoreCase)" />
+                            </div>
+                        }
+                        <ChampionAbilityPanel @key="@($"cap-{openChamp.Id}")" Backend="@State.Backend" ChampionId="@openChamp.Id" ChampionAlias="@openChamp.Alias" />
+                    }
+                    else if (drawerTab == "build")
+                    {
+                        <ChampionBuildPanel @key="@($"cbp-b-{openChamp.Id}-{mode}")"
+                                            Backend="@State.Backend"
+                                            ChampionId="@openChamp.Id"
+                                            ChampionName="@openChamp.Name"
+                                            Mode="@mode"
+                                            Position="@ResolveCounterPosition(openChamp, roleFilter)"
+                                            IsDark="@State.IsDark.Value"
+                                            ChampNames="@champNamesMap"
+                                            InitialSection="build" />
+                    }
+                    else
+                    {
+                        @if (mode is "ranked" or "arena")
+                        {
+                            string cPos = ResolveCounterPosition(openChamp, roleFilter);
+                            string cKey = CounterKey(openChamp.Id, cPos, effectiveRegion, effectiveTier);
+                            var cEntries = GetCountersFor(openChamp.Id, cPos, effectiveRegion, effectiveTier);
+                            <div @key="@($"dc-mu-{openChamp.Id}")" class="lol-panel-muted gap-1.5">
+                                <ChampionCounterStrip Backend="@State.Backend"
+                                                      Entries="@cEntries"
+                                                      PositionLabel="@FormatUtils.PositionLabel(cPos.ToUpperInvariant())"
+                                                      Loading="@string.Equals(_loadingCounterKey.Value, cKey, StringComparison.OrdinalIgnoreCase)" />
+                            </div>
+                        }
+                        <ChampionBuildPanel @key="@($"cbp-m-{openChamp.Id}-{mode}")"
+                                            Backend="@State.Backend"
+                                            ChampionId="@openChamp.Id"
+                                            ChampionName="@openChamp.Name"
+                                            Mode="@mode"
+                                            Position="@ResolveCounterPosition(openChamp, roleFilter)"
+                                            IsDark="@State.IsDark.Value"
+                                            ChampNames="@champNamesMap"
+                                            InitialSection="matchups" />
+                    }
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    public AppState State { get; set; } = null!;
+    private readonly State<IReadOnlyList<ChampionOverview>> _champions = new([]);
+    private readonly State<IReadOnlyDictionary<int, string>> _champNamesMap = new(new Dictionary<int, string>());
+    private readonly State<IReadOnlyDictionary<int, AramBalanceEntry>> _aramBalances = new(new Dictionary<int, AramBalanceEntry>());
+    private readonly State<IReadOnlyList<MayhemAugmentRankItem>> _mayhemRankings = new([]);
+    private readonly State<string> _mayhemRarityFilter = new("all");
+    private readonly State<bool> _showMayhemRankings = new(true);
+    private readonly State<IReadOnlyDictionary<string, IReadOnlyList<MatchupCounterEntry>>> _countersCache =
+        new(new Dictionary<string, IReadOnlyList<MatchupCounterEntry>>(StringComparer.OrdinalIgnoreCase));
+    private readonly State<string> _mode = new("ranked");
+    private readonly State<string> _search = new("");
+    private readonly State<string> _roleFilter = new("all");
+    private readonly State<string> _tierFilter = new("all");
+    private readonly State<string> _sortBy = new("winRate");
+    private readonly State<int?> _openChampionId = new((int?)null);
+    private readonly State<string> _drawerTab = new("abilities");
+    private readonly State<bool> _loading = new(false);
+    private readonly State<string?> _loadingCounterKey = new((string?)null);
+    private readonly State<int> _rev = new(0);
+    private int _loadedRev = -1;
+    private string _loadedScopeKey = "";
+    private bool _hasLoaded;
+    private bool _loadScheduled;
+
+    private static readonly List<SelectOption> _regionOptions = ChampionStatsScope.Regions.Select(r => new SelectOption(r.Value, r.Label)).ToList();
+    private static readonly List<SelectOption> _tierScopeOptions = ChampionStatsScope.Tiers.Select(t => new SelectOption(t.Value, t.Label)).ToList();
+    private static readonly List<SelectOption> _roleOptions =
+    [
+        new("all", "全部位置"),
+        new("top", "上单"),
+        new("jungle", "打野"),
+        new("mid", "中单"),
+        new("adc", "下路"),
+        new("support", "辅助")
+    ];
+    private static readonly List<SelectOption> _sortOptions =
+    [
+        new("winRate", "按胜率"),
+        new("pickRate", "按登场率"),
+        new("banRate", "按禁用率"),
+        new("kda", "按 KDA"),
+        new("tier", "按梯队"),
+        new("name", "按名称")
+    ];
+    private static readonly List<SegmentedOption> _modeOptions =
+    [
+        new("ranked", "排位峡谷"),
+        new("aram", "大乱斗"),
+        new("arena", "斗魂竞技场"),
+        new("mayhem", "海克斯大乱斗")
+    ];
+    private static readonly List<SegmentedOption> _drawerTabOptions =
+    [
+        new("abilities", "技能详读"),
+        new("build", "出装与强化"),
+        new("matchups", "对位与搭档")
+    ];
+    private static readonly List<SegmentedOption> _mayhemRarityOptions =
+    [
+        new("all", "全部"),
+        new("prismatic", "棱彩"),
+        new("gold", "黄金"),
+        new("silver", "白银"),
+        new("weapon", "天命武器")
+    ];
+    private static readonly List<SegmentedOption> _viewOptions = [new("list", "列表"), new("grid", "网格")];
+    private static readonly List<SegmentedOption> _tierFilterOptions = [new("all", "全部"), new("T1", "T1"), new("T2", "T2"), new("T3", "T3"), new("T4", "T4"), new("T5", "T5")];
+
+    private void EnsureLoaded(string mode, string region, string tier)
+    {
+        int rev = State.StateRev.Peek();
+        string scopeKey = $"{mode}:{region}:{tier}";
+        if (_loadedRev == rev && _loadedScopeKey == scopeKey && _hasLoaded) return;
+        if (_loading.Peek() || _loadScheduled) return;
+        _loadedRev = rev;
+        _loadedScopeKey = scopeKey;
+        _loadScheduled = true;
+        UiDispatcher.Post(() =>
+        {
+            _loadScheduled = false;
+            if (!_loading.Peek()) Reload(mode, region, tier);
+        });
+    }
+
+    private void SwitchMode(string nextMode, string region, string tier)
+    {
+        _mode.Value = nextMode;
+        if (nextMode != "aram" && _openChampionId.Peek() is { } oid && _champions.Peek().FirstOrDefault(c => c.Id == oid) is { } openC)
+            LoadCountersIfNeeded(openC, _roleFilter.Peek(), region, tier);
+        Reload(nextMode, region, tier);
+    }
+
+    private void OnRegionChanged(string region, string mode, string tier)
+    {
+        State.UpdatePreferences(p => p with { StatsRegion = region, StatsRegionPinned = true });
+        Reload(mode, region, tier);
+    }
+
+    private void OnTierScopeChanged(string tier, string mode, string region)
+    {
+        State.UpdatePreferences(p => p with { StatsTier = tier });
+        Reload(mode, region, tier);
+    }
+
+    private void ToggleFollowPlatform(bool follow, string mode, string currentRegion, string tier)
+    {
+        string? localPlatform = State.Connection.Peek().PlatformId;
+        string targetRegion = follow && !string.IsNullOrWhiteSpace(localPlatform)
+            ? ChampionStatsScope.RegionForPlatform(localPlatform)
+            : currentRegion;
+        State.UpdatePreferences(p => p with { StatsRegionPinned = !follow, StatsRegion = targetRegion });
+        Reload(mode, targetRegion, tier);
+    }
+
+    private void Reload(string mode, string region, string tier)
+    {
+        _loading.Value = true;
+        _loadedScopeKey = $"{mode}:{region}:{tier}";
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            IReadOnlyList<ChampionOverview> list = [];
+            IReadOnlyDictionary<int, AramBalanceEntry> balMap = new Dictionary<int, AramBalanceEntry>();
+            IReadOnlyList<MayhemAugmentRankItem> mayhemList = [];
+            try
+            {
+                list = await backend.GetModeChampionsAsync(mode, region, tier).ConfigureAwait(false);
+                if (mode == "aram")
+                {
+                    var balances = await backend.GetAramBalanceAsync(region).ConfigureAwait(false);
+                    balMap = balances.GroupBy(b => b.ChampionId).ToDictionary(g => g.Key, g => g.First());
+                }
+                else if (mode == "mayhem")
+                {
+                    mayhemList = await backend.GetMayhemAugmentRankingsAsync().ConfigureAwait(false);
+                }
+            }
+            catch { }
+            finally
+            {
+                Dictionary<int, string> nameMap = list.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.First().Name);
+                UiDispatcher.Post(() =>
+                {
+                    _champions.Value = list;
+                    _champNamesMap.Value = nameMap;
+                    if (mode == "aram") _aramBalances.Value = balMap;
+                    if (mode == "mayhem") _mayhemRankings.Value = mayhemList;
+                    _hasLoaded = true;
+                    _loading.Value = false;
+                    _rev.Value++;
+                });
+            }
+        });
+    }
+
+    private void OpenChampion(ChampionOverview c, string roleFilter, string region, string tier, string mode)
+    {
+        if (_openChampionId.Peek() != c.Id)
+            _drawerTab.Value = "abilities";
+        _openChampionId.Value = c.Id;
+        if (mode is "aram" or "mayhem") return;
+        LoadCountersIfNeeded(c, roleFilter, region, tier);
+    }
+
+    private void OpenChampionById(int championId, string roleFilter, string region, string tier, string mode)
+    {
+        ChampionOverview? hit = _champions.Peek().FirstOrDefault(c => c.Id == championId);
+        if (hit is not null)
+            OpenChampion(hit, roleFilter, region, tier, mode);
+    }
+
+    private static string MayhemRarityLabel(string? rarity) => (rarity ?? "").Trim().ToLowerInvariant() switch
+    {
+        "prismatic" => "棱彩",
+        "gold" => "黄金",
+        "silver" => "白银",
+        "weapon" => "天命武器",
+        var other => string.IsNullOrWhiteSpace(other) ? "强化" : other
+    };
+
+    private static string MayhemRarityCardClass(string? rarity) => (rarity ?? "").Trim().ToLowerInvariant() switch
+    {
+        "prismatic" => "lol-aug-card lol-aug-prismatic",
+        "gold" => "lol-aug-card lol-aug-gold",
+        "silver" => "lol-aug-card lol-aug-silver",
+        "weapon" => "lol-aug-card lol-aug-weapon",
+        _ => "lol-aug-card"
+    };
+
+    private static string MayhemRarityTagClass(string? rarity) => (rarity ?? "").Trim().ToLowerInvariant() switch
+    {
+        "prismatic" => "lol-tag lol-aug-tag-prismatic",
+        "gold" => "lol-tag lol-aug-tag-gold",
+        "silver" => "lol-tag lol-aug-tag-silver",
+        "weapon" => "lol-tag lol-aug-tag-weapon",
+        _ => "lol-tag"
+    };
+
+    private void ToggleChampion(ChampionOverview c, bool isOpen, string roleFilter, string region, string tier, string mode)
+    {
+        if (isOpen)
+        {
+            _openChampionId.Value = null;
+            return;
+        }
+        OpenChampion(c, roleFilter, region, tier, mode);
+    }
+
+    private void LoadCountersIfNeeded(ChampionOverview c, string roleFilter, string region, string tier)
+    {
+        string pos = ResolveCounterPosition(c, roleFilter);
+        string key = CounterKey(c.Id, pos, region, tier);
+        if (_countersCache.Peek().ContainsKey(key)) return;
+
+        _loadingCounterKey.Value = key;
+        ILolBackend backend = State.Backend;
+        int cid = c.Id;
+        _ = Task.Run(async () =>
+        {
+            IReadOnlyList<MatchupCounterEntry> entries = [];
+            try
+            {
+                entries = await backend.GetMatchupCountersAsync(cid, pos, region, tier).ConfigureAwait(false);
+            }
+            catch { }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    var next = new Dictionary<string, IReadOnlyList<MatchupCounterEntry>>(_countersCache.Peek(), StringComparer.OrdinalIgnoreCase)
+                    {
+                        [key] = entries
+                    };
+                    _countersCache.Value = next;
+                    if (string.Equals(_loadingCounterKey.Peek(), key, StringComparison.OrdinalIgnoreCase))
+                        _loadingCounterKey.Value = null;
+                    _rev.Value++;
+                });
+            }
+        });
+    }
+
+    private IReadOnlyList<MatchupCounterEntry> GetCountersFor(int cid, string pos, string region, string tier) =>
+        _countersCache.Value.TryGetValue(CounterKey(cid, pos, region, tier), out var list) ? list : [];
+
+    private static string CounterKey(int cid, string pos, string region, string tier) => $"{cid}:{pos}:{region}:{tier}";
+
+    private static string ResolveCounterPosition(ChampionOverview c, string roleFilter)
+    {
+        if (roleFilter is "top" or "jungle" or "mid" or "adc" or "support") return roleFilter;
+        foreach (string r in c.Roles)
+        {
+            string? norm = NormalizeRoleKey(r);
+            if (norm is not null) return norm;
+        }
+        return "mid";
+    }
+
+    private static bool MatchesRole(IReadOnlyList<string> roles, string target)
+    {
+        foreach (string r in roles)
+        {
+            if (string.Equals(NormalizeRoleKey(r), target, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static string? NormalizeRoleKey(string? raw) => (raw ?? "").Trim().ToUpperInvariant() switch
+    {
+        "TOP" or "上单" or "上路" => "top",
+        "JUNGLE" or "JUG" or "JG" or "打野" => "jungle",
+        "MIDDLE" or "MID" or "中单" or "中路" => "mid",
+        "BOTTOM" or "BOT" or "ADC" or "下路" => "adc",
+        "UTILITY" or "SUPPORT" or "SUP" or "辅助" => "support",
+        _ => null
+    };
+
+    private static int TierRank(string? tier) => (tier ?? "").Trim().ToUpperInvariant() switch
+    {
+        "T0" or "OP" => 0,
+        "T1" or "1" => 1,
+        "T2" or "2" => 2,
+        "T3" or "3" => 3,
+        "T4" or "4" => 4,
+        "T5" or "5" => 5,
+        _ => 9
+    };
+}

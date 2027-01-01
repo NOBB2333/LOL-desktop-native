@@ -1,0 +1,631 @@
+@namespace LolDesktop.App.Shell.Pages
+
+<div class="lol-page">
+    @{
+        _ = State.StateRev.Value;
+        _ = _rev.Value;
+        UiPreferences prefs = State.Preferences.Value;
+        string viewMode = prefs.MatchViewMode == "index" ? "index" : "detail";
+        SchedulePendingSearchConsume();
+        EnsureLoaded();
+
+        MatchHistoryPage? pageData = _page.Value;
+        var rawMatches = pageData?.Matches ?? [];
+        string resultFilter = _resultFilter.Value;
+        string quickText = _pageFilter.Value.Trim();
+
+        // Result/queue/unfinished filtering is performed BEFORE pagination by GetMatchHistoryFilteredAsync.
+        // Only apply client-side unfinished refinement (when backend returns all including unfinished)
+        // and the in-page quick champion/name highlight filter.
+        IEnumerable<MatchSummary> seq = rawMatches;
+        if (resultFilter == "unfinished")
+            seq = seq.Where(m => m.IsUnfinished || m.DurationMinutes <= 0 || m.Result is "未完成" or "待定");
+        if (!string.IsNullOrEmpty(quickText))
+        {
+            seq = seq.Where(m =>
+                m.ChampionName.Contains(quickText, StringComparison.OrdinalIgnoreCase) ||
+                m.QueueName.Contains(quickText, StringComparison.OrdinalIgnoreCase) ||
+                m.Participants.Any(p => p.DisplayRiotId.Contains(quickText, StringComparison.OrdinalIgnoreCase)));
+        }
+        var displayMatches = seq.ToList();
+
+        SummonerSearchResult? sr = _searchResult.Value;
+        var candNameCounts = sr?.Candidates
+            .GroupBy(c => c.RiotId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        bool duplicatedCandidateNames = candNameCounts is not null && candNameCounts.Values.Any(v => v > 1);
+
+        MatchSummary? activeIndexMatch = _selectedMatch.Value is { } sm && displayMatches.Any(x => x.GameId == sm.GameId)
+            ? sm
+            : displayMatches.FirstOrDefault();
+
+        string? localPlatform = State.Connection.Value.PlatformId;
+        bool isCrossRegion = pageData is not null
+            && !string.IsNullOrWhiteSpace(pageData.SubjectPlatformId)
+            && !string.IsNullOrWhiteSpace(localPlatform)
+            && !string.Equals(
+                FormatUtils.NormalizePlatformId(pageData.SubjectPlatformId),
+                FormatUtils.NormalizePlatformId(localPlatform),
+                StringComparison.OrdinalIgnoreCase);
+        bool isOtherPlayer = pageData is not null
+            && !string.IsNullOrWhiteSpace(pageData.SubjectPuuid)
+            && !string.IsNullOrWhiteSpace(State.Connection.Value.Puuid)
+            && !string.Equals(pageData.SubjectPuuid, State.Connection.Value.Puuid, StringComparison.OrdinalIgnoreCase);
+        bool showRankNote = isCrossRegion || (isOtherPlayer && pageData?.SoloRank is null && pageData?.FlexRank is null);
+    }
+
+    <ScrollPane Class="lol-scroll">
+        <div class="lol-page-pad">
+            <!-- Header + Search -->
+            <div class="lol-panel">
+                <div class="lol-row-between flex-wrap">
+                    <div class="lol-col-tight">
+                        <text class="lol-h1">战绩查询</text>
+                        <text class="lol-caption">支持跨大区精确查询（名字#编号）与回车提交；本机历史遇到与好友档案输入即搜、零网络即时补全。</text>
+                    </div>
+                    <div class="lol-row-tight">
+                        <SegmentedControl Size="ControlSize.Small"
+                                          Options="@_viewOptions"
+                                          Value="@viewMode"
+                                          ValueChanged="@(v => State.UpdatePreferences(p => p with { MatchViewMode = v }))" />
+                        <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" Disabled="@_loading.Value" OnClick="@(_ => LoadHistory(_subject.Value, 1))">
+                            <text>@(_loading.Value ? "加载中…" : "刷新")</text>
+                        </Button>
+                    </div>
+                </div>
+
+                <div class="lol-row">
+                    <div class="lol-grow min-w-0">
+                        <SearchField Value="@_searchInput.Value"
+                                     ValueChanged="@OnSearchInputChanged"
+                                     OnSubmit="@(_ => RunSearch())"
+                                     Placeholder="输入 名字#编号 跨区查询，或直接输入昵称（按 Enter 提交）"
+                                     Size="ControlSize.Small"
+                                     Disabled="@_searchPending.Value" />
+                    </div>
+                    <Button Variant="ButtonVariant.Primary" Size="ControlSize.Small" Disabled="@_searchPending.Value" OnClick="@(_ => RunSearch())">
+                        <text>@(_searchPending.Value ? "查询中…" : "查询")</text>
+                    </Button>
+                    <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => ResetToSelf())">
+                        <text>回到自己</text>
+                    </Button>
+                </div>
+
+                @if (_searchPending.Value)
+                {
+                    <text class="lol-caption lol-accent">正在检索国服大区与召唤师信息，请稍候…</text>
+                }
+
+                @if (!string.IsNullOrEmpty(_searchError.Value))
+                {
+                    <div class="lol-banner-amber">
+                        <text class="lol-caption lol-amber lol-grow">@_searchError.Value</text>
+                        <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => _searchError.Value = "")">
+                            <text>收起</text>
+                        </Button>
+                    </div>
+                }
+
+                @if (sr is not null)
+                {
+                    <div class="lol-col gap-1.5">
+                        @if (sr.RequiresTag)
+                        {
+                            <div class="lol-banner-amber">
+                                <text class="lol-caption lol-amber">该昵称可能存在跨大区重名或无法直接模糊定位，请补充完整格式「名字#编号」后重新查询。</text>
+                            </div>
+                        }
+                        @if (sr.Regions is { } rp)
+                        {
+                            string probeHeading = rp.Located is not null
+                                ? $"已定位大区：{FormatUtils.RegionLabel(rp.Located)}"
+                                : sr.Candidates.Count == 0
+                                    ? "未能在 8 个国服大区定位该账号："
+                                    : "大区探测结果（已通过其他途径命中候选）：";
+                            <div class="lol-row-wrap">
+                                <text class="lol-caption">@probeHeading</text>
+                                @foreach (var step in rp.Probed)
+                                {
+                                    <div @key="step.ServerId" class="@(step.Found ? "lol-tag lol-tag-positive" : "lol-tag")">
+                                        <text>@FormatUtils.RegionLabel(step.ServerId) @(step.Found ? "✓" : "×")</text>
+                                    </div>
+                                }
+                            </div>
+                        }
+                        @if (duplicatedCandidateNames)
+                        {
+                            <div class="lol-banner-amber">
+                                <text class="lol-caption lol-amber">检测到多个同名候选账号，请结合大区、等级与 ID 后缀进行区分。</text>
+                            </div>
+                        }
+                        @if (sr.Candidates.Count > 0)
+                        {
+                            <div class="lol-row-wrap">
+                                @foreach (var cand in sr.Candidates)
+                                {
+                                    bool isDup = candNameCounts is not null && candNameCounts.TryGetValue(cand.RiotId, out int cnt) && cnt > 1;
+                                    string puuidSuffix = string.IsNullOrWhiteSpace(cand.Puuid)
+                                        ? "—"
+                                        : cand.Puuid.Length > 6 ? cand.Puuid[^6..] : cand.Puuid;
+                                    string cQuery = isDup && State.CurrentMode.Value == DataMode.Live && !string.IsNullOrWhiteSpace(cand.Puuid)
+                                        ? cand.Puuid
+                                        : cand.RiotId;
+                                    <div @key="@($"{cand.Puuid}-{cand.SgpServerId}")" class="lol-pill cursor-pointer" @onclick="@(() => LoadHistory(cQuery, 1))">
+                                        <text class="lol-h3">@cand.RiotId</text>
+                                        @if (!string.IsNullOrEmpty(cand.SgpServerId))
+                                        {
+                                            <text class="lol-caption">· @FormatUtils.RegionLabel(cand.SgpServerId)</text>
+                                        }
+                                        <text class="lol-caption lol-mono">· Lv.@(cand.SummonerLevel?.ToString() ?? "—")</text>
+                                        @if (isDup)
+                                        {
+                                            <div class="lol-tag lol-tag-warning"><text class="lol-mono">@puuidSuffix</text></div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+
+                <!-- Live as-you-type Local Archive Quick Hits -->
+                @if (!string.IsNullOrWhiteSpace(_searchInput.Value) && _localHits.Value.Count > 0)
+                {
+                    <div class="lol-row-wrap">
+                        <text class="lol-caption">本地档案命中：</text>
+                        @foreach (var hit in _localHits.Value)
+                        {
+                            string hq = hit.RiotId;
+                            <div @key="hit.Puuid" class="lol-pill lol-pill-accent cursor-pointer" @onclick="@(() => LoadHistory(hq, 1))">
+                                <text>@hit.RiotId (@(hit.IsFriend ? "好友" : $"遇 {hit.EncounterGames} 局"))</text>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+
+            <!-- Subject Strip (2 clean rows) + Filter Bar + Shared MatchKpiStrip -->
+            @if (pageData is not null)
+            {
+                <div class="lol-panel gap-2">
+                    <!-- Row 1: Subject Identity -->
+                    <div class="lol-row-wrap">
+                        <text class="lol-h2">@(pageData.SubjectName ?? "当前账号")@(string.IsNullOrEmpty(pageData.SubjectTag) ? "" : $"#{pageData.SubjectTag}")</text>
+                        <div class="lol-pill"><text class="lol-mono">Lv.@(pageData.SubjectLevel?.ToString() ?? "—")</text></div>
+                        <div class="lol-pill"><text>@FormatUtils.RegionLabel(pageData.SubjectPlatformId)</text></div>
+                        <div class="lol-pill"><text>单双：@FormatUtils.RankLabel(pageData.SoloRank)</text></div>
+                        <div class="lol-pill"><text>灵活：@FormatUtils.RankLabel(pageData.FlexRank)</text></div>
+                    </div>
+
+                    <!-- Row 2: Filters -->
+                    <div class="lol-row-wrap">
+                        <Select Size="ControlSize.Small"
+                                Class="w-36"
+                                Options="@_queueOptions"
+                                Value="@_queueFilter.Value"
+                                ValueChanged="@OnQueueFilterChanged" />
+                        <SegmentedControl Size="ControlSize.Small"
+                                          Options="@_resultOptions"
+                                          Value="@resultFilter"
+                                          ValueChanged="@OnResultFilterChanged" />
+                        <Input Value="@_pageFilter.Value"
+                               ValueChanged="@(v => _pageFilter.Value = v)"
+                               Placeholder="页内筛选英雄 / 玩家…"
+                               Size="ControlSize.Small"
+                               Class="w-48" />
+                    </div>
+
+                    @if (showRankNote)
+                    {
+                        <text class="lol-caption lol-amber">跨区段位说明：受大区接口隔离限制，非本机大区的排位段位可能无法获取（暂记为 —），不影响对局明细展示。</text>
+                    }
+
+                    <MatchKpiStrip Matches="@rawMatches" WindowNote="@($"第 {_currentPage.Value} 页窗口")" />
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(pageData.SubjectPuuid))
+                {
+                    <RecentCoplayersPanel @key="@($"rcp-{pageData.SubjectPuuid}")"
+                                          Backend="@State.Backend"
+                                          Puuid="@pageData.SubjectPuuid"
+                                          InitiallyExpanded="false"
+                                          OnSearchPlayer="@(rid => { _searchInput.Value = rid; LoadHistory(rid, 1); })" />
+                }
+            }
+
+            @if (!string.IsNullOrEmpty(pageData?.ErrorCode))
+            {
+                <div class="lol-banner-amber">
+                    <div class="lol-col-tight lol-grow">
+                        <text class="lol-red">@pageData.ErrorMessage</text>
+                        <text class="lol-caption">@FormatUtils.DomainErrorHint(pageData.ErrorCode)</text>
+                    </div>
+                </div>
+            }
+
+            @if (!string.IsNullOrEmpty(_exportNote.Value))
+            {
+                <div class="lol-panel-muted py-1.5 px-3">
+                    <div class="lol-row-between">
+                        <text class="lol-caption lol-accent">@_exportNote.Value</text>
+                        <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => _exportNote.Value = "")"><text>收起</text></Button>
+                    </div>
+                </div>
+            }
+
+            <!-- Match List: Detail vs Index Split Mode -->
+            @if (_loading.Value && !_hasLoaded)
+            {
+                <div class="lol-panel">
+                    <EmptyStateView Title="正在加载战绩列表" Description="正在获取当前分页窗口的对局明细…" />
+                </div>
+            }
+            else if (displayMatches.Count == 0)
+            {
+                <div class="lol-panel">
+                    <EmptyStateView Icon="@ArcIcons.ChartBar" Title="没有符合条件的对局" Description="请调整队列模式、胜负筛选或页内关键字后重试。" />
+                </div>
+            }
+            else if (viewMode == "index")
+            {
+                <div class="lol-matches-split">
+                    <div class="lol-matches-rail">
+                        @foreach (var m in displayMatches)
+                        {
+                            bool active = activeIndexMatch?.GameId == m.GameId;
+                            bool isU = m.IsUnfinished || m.DurationMinutes <= 0 || m.Result is "未完成" or "待定";
+                            MatchSummary captured = m;
+                            <div @key="m.GameId" class="@(active ? "lol-index-item lol-index-item-active" : "lol-index-item")" @onclick="@(() => _selectedMatch.Value = captured)">
+                                <AssetIcon Backend="@State.Backend" Kind="champion" AssetId="@m.ChampionId" Label="@m.ChampionName" Size="md" />
+                                <div class="lol-col-tight lol-grow min-w-0">
+                                    <div class="lol-row-between">
+                                        <text class="@(isU ? "lol-amber text-xs" : m.Result == "胜利" ? "lol-win text-xs" : "lol-red text-xs")">@(isU ? "未完成" : m.Result)</text>
+                                        <text class="lol-caption lol-mono">@m.Kills/@m.Deaths/@m.Assists</text>
+                                    </div>
+                                    <text class="lol-caption lol-truncate">@m.QueueName · @FormatUtils.RelativeTime(m.PlayedAt)</text>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                    <div class="lol-grow lol-col gap-3 min-w-0">
+                        @if (activeIndexMatch is not null)
+                        {
+                            long activeGid = activeIndexMatch.GameId;
+                            <div class="lol-row-between flex-wrap lol-panel-muted py-1.5 px-3">
+                                <text class="lol-caption lol-mono">当前查看对局 #@activeGid · @activeIndexMatch.ChampionName</text>
+                                <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => _recapGameId.Value = activeGid)">
+                                    <Icon Document="@ArcIcons.Sparkles" Size="13px" />
+                                    <text>个人复盘卡</text>
+                                </Button>
+                            </div>
+                            <MatchHistoryDetail @key="@($"mhd-{activeIndexMatch.GameId}")"
+                                                Backend="@State.Backend"
+                                                Match="@activeIndexMatch"
+                                                SubjectPuuid="@pageData?.SubjectPuuid"
+                                                IsDark="@State.IsDark.Value"
+                                                OnExported="@(path => _exportNote.Value = $"已导出至：{path}")"
+                                                OnExportError="@(err => _exportNote.Value = $"导出失败：{err}")" />
+                            <MatchDeepDetail @key="@($"mdd-idx-{activeIndexMatch.GameId}")"
+                                             Backend="@State.Backend"
+                                             GameId="@activeIndexMatch.GameId"
+                                             SubjectPuuid="@(pageData?.SubjectPuuid ?? activeIndexMatch.Participants.FirstOrDefault()?.Puuid)"
+                                             IsDark="@State.IsDark.Value" />
+                        }
+                    </div>
+                </div>
+            }
+            else
+            {
+                <div class="lol-col gap-2">
+                    @foreach (var m in displayMatches)
+                    {
+                        long rowGid = m.GameId;
+                        <div @key="m.GameId" class="lol-col gap-1">
+                            <MatchDetailCard Backend="@State.Backend"
+                                             Match="@m"
+                                             SubjectPuuid="@pageData?.SubjectPuuid"
+                                             IsDark="@State.IsDark.Value"
+                                             EnableDeepDetail="true"
+                                             OnOpenFullDetail="@OpenFullDetail" />
+                            @if (displayMatches.Count > 0 && rowGid == displayMatches[0].GameId)
+                            {
+                                <div class="lol-row justify-end">
+                                    <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => _recapGameId.Value = rowGid)">
+                                        <Icon Document="@ArcIcons.Sparkles" Size="12px" />
+                                        <text>个人复盘卡（仅本人视角）</text>
+                                    </Button>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+
+            <!-- Pagination -->
+            <div class="lol-row-between">
+                <text class="lol-caption">第 @_currentPage.Value 页 · 当前显示 @displayMatches.Count 局（筛选在分页前完成）</text>
+                <div class="lol-row-tight">
+                    <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" Disabled="@(_currentPage.Value <= 1 || _loading.Value)" OnClick="@(_ => LoadHistory(_subject.Value, _currentPage.Value - 1))">
+                        <text>上一页</text>
+                    </Button>
+                    <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" Disabled="@(pageData?.HasMore != true || _loading.Value)" OnClick="@(_ => LoadHistory(_subject.Value, _currentPage.Value + 1))">
+                        <text>下一页</text>
+                    </Button>
+                </div>
+            </div>
+        </div>
+    </ScrollPane>
+
+    @if (_recapGameId.Value is { } recapGid && recapGid > 0)
+    {
+        <div class="lol-modal-backdrop" @onclick="@(() => _recapGameId.Value = null)">
+            <div class="lol-modal lol-recap-modal" @onclick="@(ev => ev.StopPropagation())">
+                <div class="lol-drawer-body">
+                    <PostGameRecapCard @key="@($"match-recap-{recapGid}")"
+                                       Backend="@State.Backend"
+                                       GameId="@recapGid"
+                                       SubjectPuuid="@(pageData?.SubjectPuuid)"
+                                       IsDark="@State.IsDark.Value"
+                                       OnClose="@(() => _recapGameId.Value = null)" />
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    public AppState State { get; set; } = null!;
+    private readonly State<string> _searchInput = new("");
+    private readonly State<string?> _subject = new((string?)null);
+    private readonly State<int> _currentPage = new(1);
+    private readonly State<MatchHistoryPage?> _page = new((MatchHistoryPage?)null);
+    private readonly State<long?> _recapGameId = new((long?)null);
+    private readonly State<SummonerSearchResult?> _searchResult = new((SummonerSearchResult?)null);
+    private readonly State<IReadOnlyList<LocalPlayerHit>> _localHits = new([]);
+    private readonly State<string> _resultFilter = new("all");
+    private readonly State<string> _queueFilter = new("all");
+    private readonly State<string> _pageFilter = new("");
+    private readonly State<MatchSummary?> _selectedMatch = new((MatchSummary?)null);
+    private readonly State<bool> _loading = new(false);
+    private readonly State<bool> _searchPending = new(false);
+    private readonly State<string> _searchError = new("");
+    private readonly State<string> _exportNote = new("");
+    private readonly State<int> _rev = new(0);
+    private int _loadedRev = -1;
+    private bool _hasLoaded;
+    private bool _loadScheduled;
+    private bool _archiveLoaded;
+    private bool _archiveLoading;
+    private IReadOnlyList<EncounterRecord> _cachedEncounters = [];
+    private IReadOnlyList<FriendRecord> _cachedFriends = [];
+    private string? _scheduledPendingQuery;
+
+    private static readonly List<SegmentedOption> _viewOptions = [new("detail", "展开视图"), new("index", "双栏索引")];
+    private static readonly List<SegmentedOption> _resultOptions =
+    [
+        new("all", "全部"),
+        new("win", "胜利"),
+        new("loss", "失败"),
+        new("unfinished", "未完成")
+    ];
+    private static readonly List<SelectOption> _queueOptions =
+    [
+        new("all", "全部模式"),
+        new("420", "单双排"),
+        new("440", "灵活排位"),
+        new("450", "极地大乱斗"),
+        new("1700", "斗魂竞技场"),
+        new("430", "峡谷匹配")
+    ];
+
+    private void SchedulePendingSearchConsume()
+    {
+        string? pending = State.PendingSearchQuery;
+        if (string.IsNullOrWhiteSpace(pending) || _scheduledPendingQuery == pending) return;
+        _scheduledPendingQuery = pending;
+        State.PendingSearchQuery = null;
+        UiDispatcher.Post(() =>
+        {
+            _scheduledPendingQuery = null;
+            _searchInput.Value = pending;
+            UpdateLocalHits(pending);
+            LoadHistory(pending, 1);
+        });
+    }
+
+    private void EnsureLoaded()
+    {
+        int rev = State.StateRev.Peek();
+        if (_loadedRev == rev && _hasLoaded) return;
+        if (_loading.Peek() || _loadScheduled) return;
+        _loadedRev = rev;
+        _archiveLoaded = false;
+        _loadScheduled = true;
+        UiDispatcher.Post(() =>
+        {
+            _loadScheduled = false;
+            EnsureArchiveLoaded();
+            if (!_loading.Peek()) LoadHistory(_subject.Peek(), _currentPage.Peek());
+        });
+    }
+
+    private void EnsureArchiveLoaded()
+    {
+        if (_archiveLoaded || _archiveLoading) return;
+        _archiveLoading = true;
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            IReadOnlyList<EncounterRecord> enc = [];
+            IReadOnlyList<FriendRecord> fr = [];
+            try
+            {
+                enc = await backend.GetEncountersAsync(limitGames: 40).ConfigureAwait(false);
+                var snap = await backend.GetFriendsAsync().ConfigureAwait(false);
+                fr = snap.Friends;
+            }
+            catch { }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    _cachedEncounters = enc;
+                    _cachedFriends = fr;
+                    _archiveLoaded = true;
+                    _archiveLoading = false;
+                    string cur = _searchInput.Peek();
+                    if (!string.IsNullOrWhiteSpace(cur)) UpdateLocalHits(cur);
+                });
+            }
+        });
+    }
+
+    private void OnSearchInputChanged(string value)
+    {
+        _searchInput.Value = value;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            _localHits.Value = [];
+            return;
+        }
+        EnsureArchiveLoaded();
+        UpdateLocalHits(value);
+    }
+
+    private void UpdateLocalHits(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            _localHits.Value = [];
+            return;
+        }
+        _localHits.Value = LocalPlayerSearch.Search(query, _cachedEncounters, _cachedFriends, limit: 6);
+    }
+
+    private void OnQueueFilterChanged(string value)
+    {
+        _queueFilter.Value = value;
+        LoadHistory(_subject.Peek(), 1);
+    }
+
+    private void OnResultFilterChanged(string value)
+    {
+        _resultFilter.Value = value;
+        LoadHistory(_subject.Peek(), 1);
+    }
+
+    private void ResetToSelf()
+    {
+        _searchInput.Value = "";
+        _searchResult.Value = null;
+        _searchError.Value = "";
+        _localHits.Value = [];
+        LoadHistory(null, 1);
+    }
+
+    private void OpenFullDetail(MatchSummary m)
+    {
+        _selectedMatch.Value = m;
+        State.UpdatePreferences(p => p with { MatchViewMode = "index" });
+    }
+
+    private void LoadHistory(string? subject, int page)
+    {
+        int targetPage = Math.Max(1, page);
+        _subject.Value = subject;
+        _currentPage.Value = targetPage;
+        _loading.Value = true;
+
+        string rf = _resultFilter.Peek();
+        int? qid = int.TryParse(_queueFilter.Peek(), out int parsedQ) && parsedQ > 0 ? parsedQ : null;
+        bool includeUnfinished = rf == "unfinished" || !State.Config.Providers.HideUnfinishedMatches;
+        var opts = new MatchFilterOptions(
+            ResultFilter: rf,
+            QueueId: qid,
+            IncludeUnfinished: includeUnfinished);
+
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            MatchHistoryPage? data = null;
+            try
+            {
+                data = await backend.GetMatchHistoryFilteredAsync(subject, targetPage, 10, opts).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                data = new MatchHistoryPage([], targetPage, 10, false, null, subject, null, null, null, null, null, "unavailable",
+                    "LcuRequestFailed", ex.Message);
+            }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    if (data is not null)
+                    {
+                        _page.Value = data;
+                        _selectedMatch.Value = data.Matches.FirstOrDefault();
+                    }
+                    _hasLoaded = true;
+                    _loading.Value = false;
+                    _rev.Value++;
+                });
+            }
+        });
+    }
+
+    private void RunSearch()
+    {
+        string q = _searchInput.Peek().Trim();
+        if (string.IsNullOrEmpty(q))
+        {
+            ResetToSelf();
+            return;
+        }
+        _searchPending.Value = true;
+        _searchError.Value = "";
+        UpdateLocalHits(q);
+
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            SummonerSearchResult? sr = null;
+            string? err = null;
+            IReadOnlyList<LocalPlayerHit> local = [];
+            try
+            {
+                sr = await backend.SearchSummonerAsync(q).ConfigureAwait(false);
+                if (!_archiveLoaded)
+                {
+                    var enc = await backend.GetEncountersAsync(limitGames: 40).ConfigureAwait(false);
+                    var friends = await backend.GetFriendsAsync().ConfigureAwait(false);
+                    _cachedEncounters = enc;
+                    _cachedFriends = friends.Friends;
+                    _archiveLoaded = true;
+                }
+                local = LocalPlayerSearch.Search(q, _cachedEncounters, _cachedFriends, limit: 6);
+                if (sr.Candidates.Count == 0 && !sr.RequiresTag && !sr.HasTag)
+                    err = $"未能找到召唤师「{q}」，请检查拼写或补充 #编号 重试。";
+            }
+            catch (Exception ex)
+            {
+                err = string.IsNullOrWhiteSpace(ex.Message) ? "查询失败，请稍后重试。" : $"查询失败：{ex.Message}";
+            }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    _searchPending.Value = false;
+                    _searchResult.Value = sr;
+                    _searchError.Value = err ?? "";
+                    if (local.Count > 0) _localHits.Value = local;
+                    if (sr is not null && sr.Candidates.Count == 1)
+                        LoadHistory(sr.Candidates[0].RiotId, 1);
+                    else if (sr is not null && sr.Candidates.Count == 0 && sr.HasTag)
+                        LoadHistory(q, 1);
+                    _rev.Value++;
+                });
+            }
+        });
+    }
+}

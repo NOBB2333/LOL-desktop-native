@@ -1,0 +1,1158 @@
+@namespace LolDesktop.App.Shell.Pages
+
+<div class="lol-live-root">
+    @{
+        _ = State.StateRev.Value;
+        _ = State.LobbyRev.Value;
+        _ = _rev.Value;
+        EnsureLoaded();
+
+        UiPreferences prefs = State.Preferences.Value;
+        int recentLimit = Math.Clamp(prefs.RecentLimit, 1, 20);
+        int recentCols = prefs.RecentColumns == 2 ? 2 : 1;
+
+        LiveLobby? rawLobby = _lobby.Value;
+        bool isCleared = _cleared.Value;
+        LiveLobby? lobby = isCleared ? null : rawLobby;
+        bool isArena = lobby is not null
+            && string.Equals(lobby.LayoutKind, "arena", StringComparison.OrdinalIgnoreCase)
+            && lobby.Teams is { Count: > 0 };
+        bool isRoom = lobby is not null && RosterMerge.IsRoomSnapshot(lobby);
+
+        bool leftCollapsed = State.RailCollapsed.Value;
+        bool rightShown = _showRail.Value;
+        bool focusActive = _focusMode.Value && leftCollapsed && !rightShown;
+        if (_focusMode.Peek() && (!leftCollapsed || rightShown))
+        {
+            UiDispatcher.Post(() =>
+            {
+                if (_focusMode.Peek() && (!State.RailCollapsed.Peek() || _showRail.Peek()))
+                    _focusMode.Value = false;
+            });
+        }
+
+        var (ally, enemy, allPlayers, allyTones, enemyTones) = EnsureDerivedLobby(lobby, isArena);
+        bool hasPlayers = allPlayers.Count > 0;
+        bool hasPrevious = _lastActiveLobby.Value is not null && !hasPlayers;
+
+        ConnectionState conn = State.Connection.Value;
+        AppConfig cfg = State.Config;
+        AutomationConfig auto = cfg.Automation;
+
+        bool selfRed = State.CurrentMode.Value == DataMode.Fixture && State.PreviewOptions.Value.SelfSideRed;
+        TeamDamageSummary? allyDamage = lobby is null ? null : (selfRed ? lobby.RedDamage : lobby.BlueDamage);
+        TeamDamageSummary? enemyDamage = lobby is null ? null : (selfRed ? lobby.BlueDamage : lobby.RedDamage);
+
+        // Identify self party premade tone so we can suppress redundant encounter badges for own party
+        PlayerProfile? selfPlayer = !string.IsNullOrEmpty(conn.Puuid)
+            ? allPlayers.FirstOrDefault(p => string.Equals(p.Puuid, conn.Puuid, StringComparison.OrdinalIgnoreCase))
+            : null;
+        int? selfTone = selfPlayer is not null && allyTones.TryGetValue(selfPlayer.EffectiveRosterKey, out int st) ? st : null;
+
+        var notesMap = _notes.Value;
+        var jgMaps = _jungleMaps.Value;
+        var champNames = _champNames.Value;
+        var encounters = _encounters.Value;
+        var aramBalances = _aramBalances.Value;
+        bool isMayhemQueue = IsMayhemLobby(lobby);
+        bool isAramLike = IsAramLikeLobby(lobby);
+        IReadOnlyList<LobbyAlertBanner> alerts = hasPlayers && lobby is not null
+            ? EnsureAlerts(lobby, notesMap, encounters, conn.Puuid)
+            : [];
+        LiveRespawnStatus? effectiveRespawn = !isCleared ? (_respawn.Value ?? lobby?.SelfRespawn) : null;
+        bool showBenchBar = hasPlayers && !isArena && lobby is not null
+            && (lobby.BenchChampions is { Count: > 0 } || (isAramLike && aramBalances.Count > 0));
+
+        bool hasBpBadge = lobby is not null && (!string.IsNullOrWhiteSpace(lobby.BpPhase) || lobby.BpRemainingSeconds is > 0);
+        string bpLabel = lobby?.BpPhase?.Trim().ToUpperInvariant() switch
+        {
+            "PLANNING" => "预选阶段",
+            "BAN_PICK" => "禁选阶段",
+            "FINALIZATION" => "最终调整",
+            "" or null => "BP 倒计时",
+            var other => other
+        };
+        string bpRemain = lobby?.BpRemainingSeconds is { } bs && bs > 0
+            ? $"{Math.Ceiling(bs):0}s"
+            : "";
+
+        MatchSummary? recapMatch = !isCleared ? rawLobby?.RecentMatch : null;
+        bool showRecap = recapMatch is not null && (!hasPlayers || isRoom);
+        bool autoSubDisabled = !auto.Enabled || auto.AdvisoryMode;
+        (string Key, string Label, IReadOnlyList<int> Ids)[] poolPreviews =
+        [
+            ("pick", "选人", auto.PickChampionIds),
+            ("ban", "禁用", auto.BanChampionIds),
+            ("aram", "大乱斗", auto.AramChampionIds)
+        ];
+    }
+
+    <!-- Main 10-Player Board -->
+    <div class="lol-live-board">
+        <!-- Row 1: Title, Phase Badges & View Controls -->
+        <div class="lol-row-between flex-wrap">
+            <div class="lol-row flex-wrap">
+                <StatusDot Tone="@(hasPlayers ? StatusDotTone.Success : StatusDotTone.Neutral)"
+                           Pulse="@hasPlayers"
+                           Size="StatusDotSize.Sm"
+                           ShowLabel="false" />
+                <text class="lol-h1">@(lobby is null ? "对局工作台" : $"{lobby.GameMode} · {FormatUtils.PhaseLabel(lobby.Phase)}")</text>
+                @if (hasBpBadge)
+                {
+                    <div class="@(bpLabel == "禁选阶段" ? "lol-pill lol-pill-amber" : "lol-pill lol-pill-accent")">
+                        <text class="lol-mono">@bpLabel@(string.IsNullOrEmpty(bpRemain) ? "" : $" · {bpRemain}")</text>
+                    </div>
+                }
+                @if (isRoom)
+                {
+                    <div class="lol-pill lol-pill-accent"><text>房间名单为权威来源</text></div>
+                }
+                @if (lobby?.IsGsmEnriched == true)
+                {
+                    <div class="lol-pill lol-pill-win"><text>GSM 实况</text></div>
+                }
+            </div>
+            <div class="lol-row-tight shrink-0">
+                <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" Disabled="@_loading.Value" OnClick="@(_ => Reload(forceShow: true))">
+                    <Icon Document="@ArcIcons.RefreshCw" Size="13px" />
+                    <text>@(_loading.Value ? "加载中…" : "刷新")</text>
+                </Button>
+                @if (hasPlayers)
+                {
+                    <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => ClearPanel())">
+                        <text>清空面板</text>
+                    </Button>
+                }
+                else if (hasPrevious)
+                {
+                    <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => ViewPreviousLobby())">
+                        <text>查看上一局</text>
+                    </Button>
+                }
+                <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(ev => ToggleRightRail())">
+                    <text>@(rightShown ? "收起右栏" : "展开右栏")</text>
+                </Button>
+                <Button Variant="@(focusActive ? ButtonVariant.Primary : ButtonVariant.Secondary)" Size="ControlSize.Small" OnClick="@(ev => ToggleFocusMode())">
+                    <Icon Document="@(focusActive ? ArcIcons.Minimize2 : ArcIcons.Maximize2)" Size="13px" />
+                    <text>@(focusActive ? "退出专注" : "专注视图")</text>
+                </Button>
+            </div>
+        </div>
+
+        <!-- Row 2: Cleanly Grouped Toolbar (Display Prefs | Quick Send & Preview) -->
+        <div class="lol-panel-muted py-1.5 px-2.5">
+            <div class="lol-row-between flex-wrap">
+                <div class="lol-row-wrap">
+                    <div class="lol-row-tight">
+                        <text class="lol-caption lol-nowrap">近期局数</text>
+                        <NumberField Value="@recentLimit"
+                                     Min="1" Max="20" Step="1"
+                                     ShowSteppers="true"
+                                     Size="ControlSize.Small"
+                                     Class="w-24"
+                                     ValueChanged="@(v => State.UpdatePreferences(p => p with { RecentLimit = Math.Clamp((int)Math.Round(v), 1, 20) }))" />
+                    </div>
+                    <SegmentedControl Size="ControlSize.Small"
+                                      Options="@_colOptions"
+                                      Value="@recentCols.ToString()"
+                                      ValueChanged="@(v => State.UpdatePreferences(p => p with { RecentColumns = v == "2" ? 2 : 1 }))" />
+                </div>
+
+                <div class="lol-row-wrap">
+                    @if (selfPlayer is { ChampionId: > 0 } buildSelf)
+                    {
+                        <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => OpenBuildModal(buildSelf.ChampionId, buildSelf.ChampionName, ResolveBuildMode(lobby, isArena, isMayhemQueue, isAramLike), buildSelf.AssignedPosition))">
+                            <Icon Document="@ArcIcons.BookOpen" Size="13px" />
+                            <text>出装参考</text>
+                        </Button>
+                        <div class="lol-team-tags-div"></div>
+                    }
+                    <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" Disabled="@_previewLoading.Value" OnClick="@(_ => PreviewAssessment())">
+                        <text>@(_previewLoading.Value ? "生成中…" : "评估")</text>
+                    </Button>
+                    <div class="lol-team-tags-div"></div>
+                    <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => SendQuick("premade"))">
+                        <text>发组队</text>
+                    </Button>
+                    <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => SendQuick("ally"))">
+                        <text>发我方</text>
+                    </Button>
+                    <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => SendQuick("enemy"))">
+                        <text>发敌方</text>
+                    </Button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Live Loading Progress Bar -->
+        @if (lobby?.Loading is { Active: true } prog)
+        {
+            double pct = prog.Total > 0 ? Math.Clamp(prog.Completed / (double)prog.Total * 100.0, 0, 100) : 0;
+            <div class="lol-panel-muted gap-1.5 py-2 px-3">
+                <div class="lol-row-between flex-wrap">
+                    <div class="lol-row-tight">
+                        <StatusDot Tone="StatusDotTone.Success" Pulse="true" Size="StatusDotSize.Sm" ShowLabel="false" />
+                        <text class="lol-caption font-semibold lol-mono">正在加载对局情报 @prog.Completed / @prog.Total</text>
+                        @if (prog.Queued > 0)
+                        {
+                            <div class="lol-tag"><text class="lol-mono">排队 @prog.Queued</text></div>
+                        }
+                        @if (prog.Failed > 0)
+                        {
+                            <div class="lol-tag lol-tag-warning"><text class="lol-mono">失败 @prog.Failed</text></div>
+                        }
+                    </div>
+                    <text class="lol-caption lol-mono">已用 @(string.Create(CultureInfo.InvariantCulture, $"{prog.ElapsedMs / 1000.0:F1}s"))</text>
+                </div>
+                <div class="lol-score-bar-track">
+                    <div class="lol-score-bar-fill" style="@(string.Create(CultureInfo.InvariantCulture, $"width:{pct:F1}%;"))"></div>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(prog.ErrorName))
+                {
+                    <text class="lol-caption lol-amber">@prog.ErrorName</text>
+                }
+            </div>
+        }
+
+        @if (_sendPreviewLines.Value.Count > 0)
+        {
+            var previewLines = _sendPreviewLines.Value;
+            <div class="lol-sc-preview-inline">
+                <div class="lol-row-between flex-wrap gap-2">
+                    <text class="lol-caption lol-accent font-semibold">@_sendPreviewTitle.Value</text>
+                    <div class="lol-row-tight shrink-0">
+                        <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(ev => CopySendPreview())">
+                            <Icon Document="@ArcIcons.Copy" Size="12px" />
+                            <text>复制全文</text>
+                        </Button>
+                        <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(ev => ClearSendPreview())">
+                            <text>收起</text>
+                        </Button>
+                    </div>
+                </div>
+                <div class="lol-col-tight">
+                    @for (int i = 0; i < previewLines.Count; i++)
+                    {
+                        string line = previewLines[i];
+                        @if (line == "----------")
+                        {
+                            <div @key="@($"sp-sep-{i}")" style="height:1px;background:var(--lol-border-subtle);margin:4px 0;"></div>
+                        }
+                        else
+                        {
+                            <text @key="@($"sp-ln-{i}")" class="lol-caption lol-mono">@line</text>
+                        }
+                    }
+                </div>
+            </div>
+        }
+
+        @if (hasPlayers && alerts.Count > 0)
+        {
+            <LobbyAlertsBar Alerts="@alerts"
+                            OnInspectPlayer="@InspectPlayerByPuuid"
+                            OnOpenEncounters="@OpenEncountersByPuuid" />
+        }
+
+        @if (showBenchBar && lobby is not null)
+        {
+            LiveLobby benchLobby = lobby;
+            IReadOnlyList<LiveBenchChampion> benchItems = benchLobby.BenchChampions ?? EmptyBench;
+            <AramBenchBar Backend="@State.Backend"
+                          BenchChampions="@benchItems"
+                          AllyPlayers="@ally"
+                          AramBalances="@aramBalances"
+                          OnInspectChampion="@(cid => OpenBuildModal(cid, ResolveBenchChampName(cid, benchLobby, champNames), isMayhemQueue ? "mayhem" : "aram", null))" />
+        }
+
+        @if (!hasPlayers)
+        {
+            <div class="lol-panel">
+                <EmptyStateView Icon="@ArcIcons.Zap"
+                                Title="@(isCleared ? "对局面板已清空" : "当前未处于房间、选人或对局中")"
+                                Description="@(isCleared ? "可点击上方「查看上一局」恢复刚刚保存的对局情报，或等待下一次进入房间/BP 自动刷新。" : "开启客户端并进入房间/BP 后将自动呈现十人情报；或切换右上角「切至演示」查看完整 10 人工作台。")"
+                                ActionLabel="@(hasPrevious ? "查看上一局" : null)"
+                                OnAction="@(hasPrevious ? (Action)ViewPreviousLobby : null)" />
+            </div>
+        }
+        else if (isArena)
+        {
+            <LiveArenaBoard Backend="@State.Backend"
+                            Lobby="@(lobby!)"
+                            SelfPuuid="@conn.Puuid"
+                            IsDark="@State.IsDark.Value"
+                            TagSettings="@cfg.PlayerTags"
+                            SuppressSelfPartyEncounters="true"
+                            RecentLimit="@recentLimit"
+                            RecentColumns="@recentCols"
+                            NotesMap="@notesMap"
+                            JungleMaps="@jgMaps"
+                            Encounters="@_encounters.Value"
+                            OnSelect="@OpenDrawer"
+                            OnOpenMatch="@OpenDrawerForMatch"
+                            OnFocusJungle="@(pl => OpenDrawerForSection(pl, "jungle"))"
+                            OnEditNotes="@(pl => OpenDrawerForSection(pl, "notes"))"
+                            OnOpenEncounters="@OpenEncounterQuickModal"
+                            OnInspectEncounter="@InspectEncounter" />
+        }
+        else
+        {
+            <LiveClassicBoard Backend="@State.Backend"
+                              Lobby="@(lobby!)"
+                              Ally="@ally"
+                              Enemy="@enemy"
+                              IsRoom="@isRoom"
+                              WideGrid="@(!_showRail.Value)"
+                              SelfPuuid="@conn.Puuid"
+                              IsDark="@State.IsDark.Value"
+                              TagSettings="@cfg.PlayerTags"
+                              SuppressSelfPartyEncounters="true"
+                              RecentLimit="@recentLimit"
+                              RecentColumns="@recentCols"
+                              AllyDamage="@allyDamage"
+                              EnemyDamage="@enemyDamage"
+                              AllyTones="@allyTones"
+                              EnemyTones="@enemyTones"
+                              NotesMap="@notesMap"
+                              JungleMaps="@jgMaps"
+                              Encounters="@_encounters.Value"
+                              OnSelect="@OpenDrawer"
+                              OnOpenMatch="@OpenDrawerForMatch"
+                              OnFocusJungle="@(pl => OpenDrawerForSection(pl, "jungle"))"
+                              OnEditNotes="@(pl => OpenDrawerForSection(pl, "notes"))"
+                              OnOpenEncounters="@OpenEncounterQuickModal"
+                              OnInspectEncounter="@InspectEncounter" />
+        }
+
+        <!-- Recent Match Recap when idle or in room phase -->
+        @if (showRecap && recapMatch is not null)
+        {
+            <div class="lol-panel gap-2">
+                <div class="lol-panel-head">
+                    <text class="lol-h2">上一局战绩回顾</text>
+                    <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.Matches)">
+                        <text>查看全部战绩 →</text>
+                    </Button>
+                </div>
+                <MatchDetailCard Backend="@State.Backend"
+                                 Match="@recapMatch"
+                                 SubjectPuuid="@conn.Puuid"
+                                 IsDark="@State.IsDark.Value"
+                                 EnableDeepDetail="true" />
+            </div>
+        }
+    </div>
+
+    <!-- Collapsible Right Tactical Rail (persistent slot prevents scroll-anchor jump on async load) -->
+    @if (_showRail.Value)
+    {
+        <div class="lol-live-rail">
+            <div class="lol-col gap-2.5">
+                @if (effectiveRespawn is not null)
+                {
+                    <LiveRespawnCard @key="@("live-respawn")" Respawn="@effectiveRespawn" />
+                }
+
+                <div @key="@("live-matchup")" class="lol-col gap-2">
+                    @if (lobby is not null && !isRoom && !isArena && enemy.Count > 0)
+                    {
+                        <MatchupPanel Lobby="@lobby" />
+                    }
+                    else
+                    {
+                        <div class="lol-panel py-2.5 px-3">
+                            <text class="lol-h3">对局胜算估算</text>
+                            <text class="lol-caption">@(isArena ? "斗魂竞技场为多队混战，暂不展示 5v5 胜算对比" : isRoom ? "进入英雄选择后自动测算对位胜算" : "等待对局数据加载…")</text>
+                        </div>
+                    }
+                </div>
+
+                <div @key="@("live-auto")" class="lol-panel gap-1.5 py-2.5 px-3">
+                    <div class="lol-row-between">
+                        <text class="lol-h3">快捷自动化开关</text>
+                        @if (auto.AdvisoryMode)
+                        {
+                            <div class="lol-tag lol-tag-warning"><text>当前为建议模式</text></div>
+                        }
+                    </div>
+                    <Switch Label="启用自动化总开关" Checked="@auto.Enabled" CheckedChanged="@(v => UpdateAuto(c => c.Automation.Enabled = v))" />
+                    <Switch Label="建议模式（仅提示不代操）"
+                            Disabled="@(!auto.Enabled)"
+                            Checked="@auto.AdvisoryMode"
+                            CheckedChanged="@ToggleAdvisoryMode" />
+                    <Switch Label="自动接受对局"
+                            Disabled="@(!auto.Enabled)"
+                            Checked="@auto.AutoAccept"
+                            CheckedChanged="@(v => ToggleAutoAction(v, a => a.AutoAccept = v))" />
+                    <Switch Label="自动选人"
+                            Disabled="@(!auto.Enabled)"
+                            Checked="@auto.AutoPick"
+                            CheckedChanged="@(v => ToggleAutoAction(v, a => a.AutoPick = v))" />
+                    <Switch Label="自动禁用"
+                            Disabled="@(!auto.Enabled)"
+                            Checked="@auto.AutoBan"
+                            CheckedChanged="@(v => ToggleAutoAction(v, a => a.AutoBan = v))" />
+                    <Switch Label="大乱斗抢英雄"
+                            Disabled="@(!auto.Enabled)"
+                            Checked="@auto.AramGrab"
+                            CheckedChanged="@(v => ToggleAutoAction(v, a => a.AramGrab = v))" />
+                    <Switch Label="仅看排位战绩" Checked="@cfg.Providers.RankedOnly" CheckedChanged="@(v => UpdateAuto(c => c.Providers.RankedOnly = v))" />
+                    @if (autoSubDisabled && auto.Enabled)
+                    {
+                        <text class="lol-caption lol-amber">开启任一自动操作会自动关闭建议模式。</text>
+                    }
+
+                    <div class="lol-panel-muted gap-1.5 py-1.5 px-2">
+                        <div class="lol-row-between">
+                            <text class="lol-caption font-semibold">候选英雄池（只读）</text>
+                            <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.Automation)">
+                                <text>配置 →</text>
+                            </Button>
+                        </div>
+
+                        @foreach (var pool in poolPreviews)
+                        {
+                            string poolKey = pool.Key;
+                            IReadOnlyList<int> poolIds = pool.Ids;
+                            <div @key="@($"rp-row-{poolKey}")" class="lol-row-between gap-2">
+                                <text class="lol-caption lol-nowrap shrink-0">@pool.Label (@poolIds.Count)</text>
+                                <div class="lol-row-tight flex-wrap justify-end">
+                                    @if (poolIds.Count == 0)
+                                    {
+                                        <text class="lol-caption">未配置</text>
+                                    }
+                                    else
+                                    {
+                                        @foreach (int cid in poolIds.Take(5))
+                                        {
+                                            string cname = champNames.TryGetValue(cid, out string? n) ? n : $"#{cid}";
+                                            <AssetIcon @key="@($"rp-{poolKey}-{cid}")" Backend="@State.Backend" Kind="champion" AssetId="@cid" Label="@cname" Size="xs" />
+                                        }
+                                        @if (poolIds.Count > 5)
+                                        {
+                                            <div class="lol-tag"><text class="lol-mono">+@(poolIds.Count - 5)</text></div>
+                                        }
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                </div>
+
+                <ClientFirstAid @key="@("live-firstaid")" Backend="@State.Backend" OnStatus="@(msg => AppHost.Toast("客户端急救", msg))" />
+
+                <div @key="@("live-shortcuts")" class="lol-panel gap-1 py-2.5 px-3">
+                    <text class="lol-h3">快捷消息图例</text>
+                    @foreach (var sc in auto.Shortcuts.Where(s => s.Enabled))
+                    {
+                        <div @key="sc.Id" class="lol-row-between">
+                            <text class="lol-caption">@sc.Label</text>
+                            <div class="lol-tag"><text class="lol-mono">@sc.Key</text></div>
+                        </div>
+                    }
+                </div>
+            </div>
+        </div>
+    }
+
+    <!-- Slide-over Player Detail Drawer -->
+    @if (_selectedPlayer.Value is { } sel)
+    {
+        bool selIsSelf = !string.IsNullOrEmpty(conn.Puuid) && string.Equals(sel.Puuid, conn.Puuid, StringComparison.OrdinalIgnoreCase);
+        int? selTone = allyTones.TryGetValue(sel.EffectiveRosterKey, out int slt) ? slt : null;
+        bool selSuppress = !cfg.PlayerTags.ShowMetTag || selIsSelf || (selfTone is not null && selTone == selfTone);
+        var selNotes = notesMap.TryGetValue(sel.Puuid, out var sn) ? sn : [];
+        JunglePathMap? selJm = jgMaps.TryGetValue(sel.Puuid, out var sjm) ? sjm : null;
+        <PlayerDetailDrawer Backend="@State.Backend"
+                            Player="@sel"
+                            LobbyPlayers="@allPlayers"
+                            AllyPlayers="@ally"
+                            EnemyPlayers="@enemy"
+                            TagSettings="@cfg.PlayerTags"
+                            Notes="@selNotes"
+                            JungleMap="@selJm"
+                            InitialMatchId="@_drawerMatchId.Value"
+                            FocusSection="@_drawerFocus.Value"
+                            SuppressEncounters="@selSuppress"
+                            IsDark="@State.IsDark.Value"
+                            OnClose="@CloseDrawer"
+                            OnSwitchPlayer="@SwitchDrawerPlayer"
+                            OnSearchPlayer="@(q => { CloseDrawer(); State.NavigateToSearch(q); })"
+                            OnSaveNotes="@SavePlayerNotes" />
+    }
+
+    <!-- Encounter Quick Modal ("遇到过") & Full 10-Player Match Drill-Down -->
+    @if (_quickEncounterPlayer.Value is { } qep)
+    {
+        IReadOnlyList<EncounterRecord> qepRecords = !string.IsNullOrWhiteSpace(qep.Puuid)
+            && _encounterIndex.TryGetValue(qep.Puuid, out var qr) ? qr : [];
+        <EncounterQuickModal Backend="@State.Backend"
+                             Player="@qep"
+                             Records="@qepRecords"
+                             IsDark="@State.IsDark.Value"
+                             OnClose="@CloseEncounterQuickModal"
+                             OnInspectEncounter="@InspectEncounter"
+                             OnOpenPlayerProfile="@(() => OpenQuickModalProfile(qep))" />
+    }
+
+    @if (_inspectEncounter.Value is { } iep)
+    {
+        <EncounterMatchModal Backend="@State.Backend"
+                             Record="@iep"
+                             SelfPuuid="@conn.Puuid"
+                             EncounterCounts="@_encounterCounts"
+                             IsDark="@State.IsDark.Value"
+                             OnClose="@(() => _inspectEncounter.Value = null)" />
+    }
+
+    @if (_buildModalTarget.Value is { } bt)
+    {
+        <div class="lol-modal-backdrop" @onclick="@(() => _buildModalTarget.Value = null)">
+            <div class="lol-modal lol-build-modal" @onclick="@(e => e.StopPropagation())">
+                <div class="lol-drawer-head">
+                    <div class="lol-row-tight min-w-0">
+                        <AssetIcon Backend="@State.Backend" Kind="champion" AssetId="@bt.ChampionId" Label="@bt.ChampionName" Size="md" />
+                        <div class="lol-col-tight min-w-0">
+                            <text class="lol-h2 lol-truncate">@bt.ChampionName · 出装与强化参考</text>
+                            <text class="lol-caption">只读参考，不写入客户端符文页或挂载浮窗</text>
+                        </div>
+                    </div>
+                    <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => _buildModalTarget.Value = null)">
+                        <Icon Document="@ArcIcons.X" Size="15px" />
+                    </Button>
+                </div>
+                <div class="lol-drawer-body">
+                    <ChampionBuildPanel Backend="@State.Backend"
+                                        ChampionId="@bt.ChampionId"
+                                        ChampionName="@bt.ChampionName"
+                                        Mode="@bt.Mode"
+                                        Position="@bt.Position"
+                                        IsDark="@State.IsDark.Value"
+                                        ChampNames="@champNames" />
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    public AppState State { get; set; } = null!;
+    private sealed record BuildModalTarget(int ChampionId, string ChampionName, string Mode, string? Position);
+
+    private readonly State<IReadOnlyDictionary<int, AramBalanceEntry>> _aramBalances = new(new Dictionary<int, AramBalanceEntry>());
+    private readonly State<LiveRespawnStatus?> _respawn = new((LiveRespawnStatus?)null);
+    private readonly State<BuildModalTarget?> _buildModalTarget = new((BuildModalTarget?)null);
+    private LiveLobby? _cachedAlertLobby;
+    private IReadOnlyDictionary<string, IReadOnlyList<string>>? _cachedAlertNotes;
+    private IReadOnlyList<EncounterRecord>? _cachedAlertEncounters;
+    private string? _cachedAlertSelfPuuid;
+    private IReadOnlyList<LobbyAlertBanner> _cachedAlerts = [];
+    private UiTimer? _respawnTimer;
+    private bool _respawnTimerRunning;
+    private int _respawnPolling;
+    private bool _mounted;
+    private static readonly IReadOnlyList<LiveBenchChampion> EmptyBench = [];
+
+    private readonly State<LiveLobby?> _lobby = new((LiveLobby?)null);
+    private readonly State<LiveLobby?> _lastActiveLobby = new((LiveLobby?)null);
+    private readonly State<bool> _cleared = new(false);
+    private readonly State<IReadOnlyList<EncounterRecord>> _encounters = new([]);
+    private readonly State<IReadOnlyDictionary<string, IReadOnlyList<string>>> _notes = new(new Dictionary<string, IReadOnlyList<string>>());
+    private readonly State<IReadOnlyDictionary<string, JunglePathMap>> _jungleMaps = new(new Dictionary<string, JunglePathMap>());
+    private readonly State<IReadOnlyDictionary<int, string>> _champNames = new(new Dictionary<int, string>());
+    private readonly State<PlayerProfile?> _selectedPlayer = new((PlayerProfile?)null);
+    private readonly State<long?> _drawerMatchId = new((long?)null);
+    private readonly State<string?> _drawerFocus = new((string?)null);
+    private readonly State<PlayerProfile?> _quickEncounterPlayer = new((PlayerProfile?)null);
+    private readonly State<EncounterRecord?> _inspectEncounter = new((EncounterRecord?)null);
+    private IReadOnlyDictionary<string, IReadOnlyList<EncounterRecord>> _encounterIndex =
+        new Dictionary<string, IReadOnlyList<EncounterRecord>>(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyDictionary<string, int> _encounterCounts =
+        new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    private readonly State<bool> _showRail = new(true);
+    private readonly State<bool> _focusMode = new(false);
+    private bool _savedRailCollapsed;
+    private bool _savedShowRail = true;
+    private readonly State<bool> _loading = new(false);
+    private readonly State<bool> _previewLoading = new(false);
+    private readonly State<string> _sendPreviewTitle = new("");
+    private readonly State<IReadOnlyList<string>> _sendPreviewLines = new([]);
+    private readonly State<int> _rev = new(0);
+    private LiveLobby? _cachedLobby;
+    private bool _cachedIsArena;
+    private IReadOnlyList<PlayerProfile> _cachedAlly = [];
+    private IReadOnlyList<PlayerProfile> _cachedEnemy = [];
+    private IReadOnlyList<PlayerProfile> _cachedAllPlayers = [];
+    private IReadOnlyDictionary<string, int> _cachedAllyTones = new Dictionary<string, int>();
+    private IReadOnlyDictionary<string, int> _cachedEnemyTones = new Dictionary<string, int>();
+    private static readonly IReadOnlyList<PlayerProfile> EmptyPlayers = [];
+    private static readonly IReadOnlyDictionary<string, int> EmptyTones = new Dictionary<string, int>();
+    private int _loadedRev = -1;
+    private int _loadedLobbyRev = -1;
+    private bool _hasLoaded;
+    private bool _loadScheduled;
+    private string _lastPhase = "";
+
+    private static readonly List<SegmentedOption> _colOptions = [new("1", "1列"), new("2", "2列")];
+
+    protected override void OnMount()
+    {
+        _mounted = true;
+        SyncRespawnTimer(_lobby.Peek(), _cleared.Peek());
+    }
+
+    protected override void OnUnmount()
+    {
+        _mounted = false;
+        DisposeRespawnTimer();
+    }
+
+    private void SyncRespawnTimer(LiveLobby? lobby, bool isCleared)
+    {
+        bool shouldPoll = _mounted
+            && !isCleared
+            && lobby is not null
+            && string.Equals(lobby.Phase, "InProgress", StringComparison.OrdinalIgnoreCase);
+
+        if (!shouldPoll)
+        {
+            if (_respawnTimer is not null && _respawnTimerRunning)
+            {
+                _respawnTimer.Stop();
+                _respawnTimerRunning = false;
+            }
+            if (_respawn.Peek() is not null)
+                _respawn.Value = null;
+            return;
+        }
+
+        if (_respawnTimer is null)
+        {
+            _respawnTimer = new UiTimer { Interval = TimeSpan.FromSeconds(1) };
+            _respawnTimer.Tick += OnRespawnTick;
+        }
+        if (!_respawnTimerRunning)
+        {
+            _respawnTimer.Start();
+            _respawnTimerRunning = true;
+        }
+    }
+
+    private void DisposeRespawnTimer()
+    {
+        if (_respawnTimer is not null)
+        {
+            _respawnTimer.Stop();
+            _respawnTimer.Tick -= OnRespawnTick;
+            _respawnTimer.Dispose();
+            _respawnTimer = null;
+        }
+        _respawnTimerRunning = false;
+    }
+
+    private void OnRespawnTick(object? sender, EventArgs e)
+    {
+        if (!_mounted || _cleared.Peek())
+        {
+            _respawnTimer?.Stop();
+            _respawnTimerRunning = false;
+            return;
+        }
+        LiveLobby? cur = _lobby.Peek();
+        if (cur is null || !string.Equals(cur.Phase, "InProgress", StringComparison.OrdinalIgnoreCase))
+        {
+            SyncRespawnTimer(cur, _cleared.Peek());
+            return;
+        }
+        if (Interlocked.CompareExchange(ref _respawnPolling, 1, 0) != 0) return;
+        ILolBackend backend = State.Backend;
+        _ = Task.Run(async () =>
+        {
+            LiveRespawnStatus? status = null;
+            try
+            {
+                status = await backend.GetSelfRespawnStatusAsync().ConfigureAwait(false);
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _respawnPolling, 0);
+                UiDispatcher.Post(() =>
+                {
+                    if (!_mounted || _cleared.Peek()) return;
+                    LiveLobby? nowLobby = _lobby.Peek();
+                    if (nowLobby is null || !string.Equals(nowLobby.Phase, "InProgress", StringComparison.OrdinalIgnoreCase))
+                        return;
+                    _respawn.Value = status;
+                });
+            }
+        });
+    }
+
+    private void EnsureLoaded()
+    {
+        int rev = State.StateRev.Peek();
+        int lRev = State.LobbyRev.Peek();
+        if (_loadedRev == rev && _loadedLobbyRev == lRev && _hasLoaded) return;
+        if (_loading.Peek() || _loadScheduled) return;
+        _loadedRev = rev;
+        _loadedLobbyRev = lRev;
+        _loadScheduled = true;
+        UiDispatcher.Post(() =>
+        {
+            _loadScheduled = false;
+            if (!_loading.Peek()) Reload(forceShow: false);
+        });
+    }
+
+    private void Reload(bool forceShow)
+    {
+        _loading.Value = true;
+        ILolBackend backend = State.Backend;
+        bool clearAfterGame = State.Config.Providers.ClearLobbyAfterGame;
+        bool isFixture = State.CurrentMode.Peek() == DataMode.Fixture;
+        string prevPhase = _lastPhase;
+        bool loadChampNames = _champNames.Peek().Count == 0;
+
+        _ = Task.Run(async () =>
+        {
+            LiveLobby? lobby = null;
+            IReadOnlyList<EncounterRecord> enc = [];
+            IReadOnlyDictionary<string, IReadOnlyList<EncounterRecord>> encIdx =
+                new Dictionary<string, IReadOnlyList<EncounterRecord>>(StringComparer.OrdinalIgnoreCase);
+            var encCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            IReadOnlyDictionary<string, IReadOnlyList<string>> notes = new Dictionary<string, IReadOnlyList<string>>();
+            var jgDict = new Dictionary<string, JunglePathMap>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<int, string>? names = null;
+            Dictionary<int, AramBalanceEntry>? fetchedAram = null;
+            bool needAramBalances = _aramBalances.Peek().Count == 0;
+
+            try
+            {
+                lobby = await backend.GetLiveLobbyAsync().ConfigureAwait(false);
+                enc = await backend.GetEncountersAsync(limitGames: 40).ConfigureAwait(false);
+                encIdx = LiveClassicBoard.BuildEncounterIndex(enc);
+                foreach (var (k, v) in encIdx) encCounts[k] = v.Count;
+                var allPlayers = lobby.Teams is { Count: > 0 }
+                    ? lobby.Teams.SelectMany(t => t.Players).Concat(lobby.Ally).Concat(lobby.Enemy).DistinctBy(p => p.EffectiveRosterKey).ToList()
+                    : lobby.Ally.Concat(lobby.Enemy).ToList();
+                notes = backend.GetPlayerTags(allPlayers.Select(p => p.Puuid).ToList());
+
+                foreach (var p in allPlayers.Where(x => JungleCampCatalog.IsCurrentJungler(x) && x.JunglePreference is not null))
+                {
+                    var jm = await backend.GetJunglePathAsync(p.Puuid, p.ChampionId).ConfigureAwait(false);
+                    if (jm is not null) jgDict[p.Puuid] = jm;
+                }
+
+                if (needAramBalances && (lobby.BenchChampions is { Count: > 0 } || IsAramLikeLobby(lobby)))
+                {
+                    var bals = await backend.GetAramBalanceAsync().ConfigureAwait(false);
+                    if (bals.Count > 0)
+                        fetchedAram = bals.GroupBy(b => b.ChampionId).ToDictionary(g => g.Key, g => g.First());
+                }
+
+                if (loadChampNames)
+                {
+                    var champs = await backend.GetChampionsAsync().ConfigureAwait(false);
+                    if (champs.Count > 0)
+                        names = champs.GroupBy(c => c.Id).ToDictionary(g => g.Key, g => g.First().Name);
+                }
+            }
+            catch { }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    if (lobby is not null)
+                    {
+                        bool hasRoster = lobby.Ally.Count > 0 || lobby.Enemy.Count > 0 || (lobby.Teams?.Any(t => t.Players.Count > 0) == true);
+                        bool wasInGame = LivePanelLogic.ActiveGamePhases.Contains(prevPhase);
+                        bool nowInGameOrBp = LivePanelLogic.ActiveGamePhases.Contains(lobby.Phase)
+                            || string.Equals(lobby.Phase, "ChampSelect", StringComparison.OrdinalIgnoreCase);
+
+                        if (hasRoster)
+                            _lastActiveLobby.Value = lobby;
+
+                        if (forceShow)
+                        {
+                            _cleared.Value = false;
+                        }
+                        else if (!isFixture && clearAfterGame && wasInGame && !nowInGameOrBp)
+                        {
+                            // Automatically clear panel after leaving an active game when configured
+                            _cleared.Value = true;
+                        }
+                        else if (hasRoster && nowInGameOrBp)
+                        {
+                            _cleared.Value = false;
+                        }
+
+                        _lastPhase = lobby.Phase ?? "";
+                        _lobby.Value = lobby;
+                        if (lobby.SelfRespawn is not null && !_cleared.Peek())
+                            _respawn.Value = lobby.SelfRespawn;
+                        SyncRespawnTimer(lobby, _cleared.Peek());
+                    }
+
+                    _encounterIndex = encIdx;
+                    _encounterCounts = encCounts;
+                    _encounters.Value = enc;
+                    _notes.Value = notes;
+                    _jungleMaps.Value = jgDict;
+                    if (fetchedAram is not null) _aramBalances.Value = fetchedAram;
+                    if (names is not null) _champNames.Value = names;
+                    _hasLoaded = true;
+                    _loading.Value = false;
+                    _rev.Value++;
+                });
+            }
+        });
+    }
+
+    private void ClearPanel()
+    {
+        if (_lobby.Peek() is { } cur && (cur.Ally.Count > 0 || cur.Enemy.Count > 0 || (cur.Teams?.Any(t => t.Players.Count > 0) == true)))
+            _lastActiveLobby.Value = cur;
+        _quickEncounterPlayer.Value = null;
+        _inspectEncounter.Value = null;
+        _buildModalTarget.Value = null;
+        _cleared.Value = true;
+        SyncRespawnTimer(_lobby.Peek(), isCleared: true);
+        _rev.Value++;
+    }
+
+    private void ViewPreviousLobby()
+    {
+        if (_lastActiveLobby.Peek() is { } prev)
+        {
+            _lobby.Value = prev;
+            _cleared.Value = false;
+            SyncRespawnTimer(prev, isCleared: false);
+            _rev.Value++;
+        }
+    }
+
+    private IReadOnlyList<LobbyAlertBanner> EnsureAlerts(
+        LiveLobby lobby,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> notesMap,
+        IReadOnlyList<EncounterRecord> encounters,
+        string? selfPuuid)
+    {
+        if (ReferenceEquals(_cachedAlertLobby, lobby)
+            && ReferenceEquals(_cachedAlertNotes, notesMap)
+            && ReferenceEquals(_cachedAlertEncounters, encounters)
+            && string.Equals(_cachedAlertSelfPuuid, selfPuuid, StringComparison.OrdinalIgnoreCase))
+        {
+            return _cachedAlerts;
+        }
+
+        IReadOnlyList<EncounterRelationship> rels = encounters.Count > 0
+            ? EncounterEngine.AggregateRelationships(encounters)
+            : [];
+        IReadOnlyList<LobbyAlertBanner> computed = LobbyAlertEngine.Evaluate(lobby, selfPuuid, notesMap, rels);
+        _cachedAlertLobby = lobby;
+        _cachedAlertNotes = notesMap;
+        _cachedAlertEncounters = encounters;
+        _cachedAlertSelfPuuid = selfPuuid;
+        _cachedAlerts = computed;
+        return computed;
+    }
+
+    private void InspectPlayerByPuuid(string puuid)
+    {
+        if (string.IsNullOrWhiteSpace(puuid)) return;
+        PlayerProfile? found = _cachedAllPlayers.FirstOrDefault(p => string.Equals(p.Puuid, puuid, StringComparison.OrdinalIgnoreCase));
+        if (found is not null) OpenDrawer(found);
+    }
+
+    private void OpenEncountersByPuuid(string puuid)
+    {
+        if (string.IsNullOrWhiteSpace(puuid)) return;
+        PlayerProfile? found = _cachedAllPlayers.FirstOrDefault(p => string.Equals(p.Puuid, puuid, StringComparison.OrdinalIgnoreCase));
+        if (found is not null) OpenEncounterQuickModal(found);
+    }
+
+    private void OpenBuildModal(int championId, string championName, string mode, string? position)
+    {
+        if (championId <= 0) return;
+        string name = string.IsNullOrWhiteSpace(championName) ? $"#{championId}" : championName;
+        _buildModalTarget.Value = new BuildModalTarget(championId, name, mode, position);
+    }
+
+    private static bool IsMayhemLobby(LiveLobby? lobby) =>
+        lobby is not null && (lobby.QueueId == 2400
+            || (lobby.GameMode ?? "").Contains("海克斯", StringComparison.OrdinalIgnoreCase)
+            || (lobby.GameMode ?? "").Contains("Mayhem", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsAramLikeLobby(LiveLobby? lobby) =>
+        lobby is not null && (IsMayhemLobby(lobby)
+            || lobby.QueueId == 450
+            || (lobby.GameMode ?? "").Contains("大乱斗", StringComparison.OrdinalIgnoreCase)
+            || (lobby.GameMode ?? "").Contains("ARAM", StringComparison.OrdinalIgnoreCase));
+
+    private static string ResolveBuildMode(LiveLobby? lobby, bool isArena, bool isMayhem, bool isAramLike) =>
+        isArena ? "arena" : isMayhem ? "mayhem" : isAramLike ? "aram" : "ranked";
+
+    private static string ResolveBenchChampName(int championId, LiveLobby? lobby, IReadOnlyDictionary<int, string> champNames)
+    {
+        if (lobby?.BenchChampions is { } bench)
+        {
+            var hit = bench.FirstOrDefault(b => b.ChampionId == championId);
+            if (hit is not null && !string.IsNullOrWhiteSpace(hit.ChampionName)) return hit.ChampionName;
+        }
+        return champNames.TryGetValue(championId, out string? mapped) && !string.IsNullOrWhiteSpace(mapped)
+            ? mapped
+            : $"#{championId}";
+    }
+
+    private void OpenDrawer(PlayerProfile p)
+    {
+        _drawerMatchId.Value = null;
+        _drawerFocus.Value = null;
+        _selectedPlayer.Value = p;
+    }
+
+    private void OpenDrawerForMatch(PlayerProfile p, long gameId)
+    {
+        _drawerMatchId.Value = gameId > 0 ? gameId : null;
+        _drawerFocus.Value = "matches";
+        _selectedPlayer.Value = p;
+    }
+
+    private void OpenDrawerForSection(PlayerProfile p, string section)
+    {
+        _drawerMatchId.Value = null;
+        _drawerFocus.Value = section;
+        _selectedPlayer.Value = p;
+    }
+
+    private void SwitchDrawerPlayer(PlayerProfile next)
+    {
+        _drawerMatchId.Value = null;
+        _drawerFocus.Value = null;
+        _selectedPlayer.Value = next;
+    }
+
+    private void CloseDrawer()
+    {
+        _selectedPlayer.Value = null;
+        _drawerMatchId.Value = null;
+        _drawerFocus.Value = null;
+    }
+
+    private void OpenEncounterQuickModal(PlayerProfile p)
+    {
+        _inspectEncounter.Value = null;
+        _quickEncounterPlayer.Value = p;
+    }
+
+    private void CloseEncounterQuickModal() => _quickEncounterPlayer.Value = null;
+
+    private void InspectEncounter(EncounterRecord rec)
+    {
+        _quickEncounterPlayer.Value = null;
+        _inspectEncounter.Value = rec;
+    }
+
+    private void OpenQuickModalProfile(PlayerProfile p)
+    {
+        _quickEncounterPlayer.Value = null;
+        OpenDrawerForSection(p, "encounters");
+    }
+
+    private void SavePlayerNotes(string puuid, IReadOnlyList<string> notes)
+    {
+        State.Backend.UpdatePlayerTag(puuid, notes);
+        var next = new Dictionary<string, IReadOnlyList<string>>(_notes.Peek(), StringComparer.OrdinalIgnoreCase) { [puuid] = notes };
+        _notes.Value = next;
+        AppHost.Toast("已保存备注", $"{notes.Count} 条备注已写入本机 SQLite", ToastTone.Success);
+    }
+
+    private void UpdateAuto(Action<AppConfig> mutate)
+    {
+        AppConfig cfg = State.Config;
+        mutate(cfg);
+        State.SaveConfig(cfg);
+        _rev.Value++;
+    }
+
+    private void ToggleAdvisoryMode(bool enabled)
+    {
+        UpdateAuto(c =>
+        {
+            c.Automation.AdvisoryMode = enabled;
+            if (enabled)
+            {
+                c.Automation.AutoAccept = false;
+                c.Automation.AutoPick = false;
+                c.Automation.AutoBan = false;
+                c.Automation.AramGrab = false;
+            }
+        });
+    }
+
+    private void ToggleAutoAction(bool enabled, Action<AutomationConfig> apply)
+    {
+        UpdateAuto(c =>
+        {
+            apply(c.Automation);
+            if (enabled) c.Automation.AdvisoryMode = false;
+        });
+    }
+
+    private (IReadOnlyList<PlayerProfile> Ally, IReadOnlyList<PlayerProfile> Enemy, IReadOnlyList<PlayerProfile> AllPlayers, IReadOnlyDictionary<string, int> AllyTones, IReadOnlyDictionary<string, int> EnemyTones) EnsureDerivedLobby(LiveLobby? lobby, bool isArena)
+    {
+        if (lobby is null)
+            return (EmptyPlayers, EmptyPlayers, EmptyPlayers, EmptyTones, EmptyTones);
+
+        if (ReferenceEquals(lobby, _cachedLobby) && isArena == _cachedIsArena)
+            return (_cachedAlly, _cachedEnemy, _cachedAllPlayers, _cachedAllyTones, _cachedEnemyTones);
+
+        var ally = LivePanelLogic.SortByRoleOrder(lobby.Ally, lobby.Phase);
+        var enemy = LivePanelLogic.SortByRoleOrder(lobby.Enemy, lobby.Phase);
+        var allPlayers = isArena
+            ? lobby.Teams!.SelectMany(t => t.Players).ToList()
+            : ally.Concat(enemy).ToList();
+        var allyTones = PremadeGroups.AssignPremadeTones(ally);
+        var enemyTones = PremadeGroups.AssignPremadeTones(enemy);
+
+        _cachedLobby = lobby;
+        _cachedIsArena = isArena;
+        _cachedAlly = ally;
+        _cachedEnemy = enemy;
+        _cachedAllPlayers = allPlayers;
+        _cachedAllyTones = allyTones;
+        _cachedEnemyTones = enemyTones;
+        return (ally, enemy, allPlayers, allyTones, enemyTones);
+    }
+
+    private void ToggleRightRail()
+    {
+        bool next = !_showRail.Peek();
+        _showRail.Value = next;
+        if (next && _focusMode.Peek())
+            _focusMode.Value = false;
+    }
+
+    private void ToggleFocusMode()
+    {
+        bool leftCollapsed = State.RailCollapsed.Peek();
+        bool rightShown = _showRail.Peek();
+        bool currentlyFocused = _focusMode.Peek() && leftCollapsed && !rightShown;
+        if (!currentlyFocused)
+        {
+            _savedRailCollapsed = leftCollapsed;
+            _savedShowRail = rightShown;
+            _focusMode.Value = true;
+            State.SetRailCollapsed(true);
+            _showRail.Value = false;
+        }
+        else
+        {
+            _focusMode.Value = false;
+            State.SetRailCollapsed(_savedRailCollapsed);
+            _showRail.Value = _savedShowRail;
+        }
+    }
+
+    private static IReadOnlyList<string> ExpandLines(IEnumerable<string> rawLines)
+    {
+        var result = new List<string>();
+        foreach (string raw in rawLines)
+        {
+            string normalized = raw.Replace("\r\n", "\n").Replace('\r', '\n');
+            foreach (string part in normalized.Split('\n'))
+            {
+                if (part.Trim().Length > 0)
+                    result.Add(part);
+            }
+        }
+        return result;
+    }
+
+    private void CopySendPreview()
+    {
+        var lines = _sendPreviewLines.Peek();
+        if (lines.Count == 0) return;
+        _ = AppHost.CopyTextAsync(string.Join("\n", lines));
+    }
+
+    private void ClearSendPreview()
+    {
+        _sendPreviewTitle.Value = "";
+        _sendPreviewLines.Value = [];
+    }
+
+    private void PreviewAssessment()
+    {
+        if (_previewLoading.Peek()) return;
+        _previewLoading.Value = true;
+        ILolBackend backend = State.Backend;
+        var shortcuts = State.Config.Automation.Shortcuts;
+        ShortcutDefinition allySc = shortcuts.FirstOrDefault(s => s.Id == "ally")
+            ?? new ShortcutDefinition { Id = "ally", Label = "我方评估", Target = "ally", Template = AppConfigDefaults.DefaultAssessmentTemplate, Enabled = true };
+        ShortcutDefinition enemySc = shortcuts.FirstOrDefault(s => s.Id == "enemy")
+            ?? new ShortcutDefinition { Id = "enemy", Label = "敌方评估", Target = "enemy", Template = AppConfigDefaults.DefaultAssessmentTemplate, Enabled = true };
+
+        _ = Task.Run(async () =>
+        {
+            var lines = new List<string>();
+            try
+            {
+                var allyLines = ExpandLines(await backend.PreviewShortcutAsync(allySc).ConfigureAwait(false));
+                var enemyLines = ExpandLines(await backend.PreviewShortcutAsync(enemySc).ConfigureAwait(false));
+                if (allyLines.Count > 0)
+                {
+                    lines.Add("[我方评估]");
+                    lines.AddRange(allyLines);
+                }
+                if (allyLines.Count > 0 && enemyLines.Count > 0)
+                    lines.Add("----------");
+                if (enemyLines.Count > 0)
+                {
+                    lines.Add("[敌方评估]");
+                    lines.AddRange(enemyLines);
+                }
+            }
+            catch (Exception ex)
+            {
+                lines.Add($"预览失败：{ex.Message}");
+            }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    _sendPreviewTitle.Value = "评估预览（仅预览，未发送至客户端聊天）";
+                    _sendPreviewLines.Value = lines.Count > 0 ? lines : ["暂无可预览的对局评估内容。"];
+                    _previewLoading.Value = false;
+                    _rev.Value++;
+                });
+            }
+        });
+    }
+
+    private void SendQuick(string id)
+    {
+        ILolBackend backend = State.Backend;
+        string title = id switch
+        {
+            "ally" => "快捷发送输出 · 我方",
+            "enemy" => "快捷发送输出 · 敌方",
+            "premade" => "快捷发送输出 · 组队",
+            _ => "快捷发送输出"
+        };
+        _ = Task.Run(async () =>
+        {
+            var res = await backend.SendShortcutAsync(id).ConfigureAwait(false);
+            IReadOnlyList<string> expanded = res.Ok
+                ? ExpandLines(res.Lines)
+                : ExpandLines([res.Error ?? "发送失败"]);
+            UiDispatcher.Post(() =>
+            {
+                _sendPreviewTitle.Value = res.Ok ? title : $"{title}（失败）";
+                _sendPreviewLines.Value = expanded.Count > 0 ? expanded : [res.Ok ? "已发送（无回显文本）" : "发送失败"];
+                _rev.Value++;
+            });
+        });
+    }
+}

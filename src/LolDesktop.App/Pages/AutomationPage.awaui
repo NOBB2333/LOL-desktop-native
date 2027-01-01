@@ -1,0 +1,785 @@
+@namespace LolDesktop.App.Shell.Pages
+
+<div class="lol-page">
+    @{
+        _ = State.StateRev.Value;
+        _ = _rev.Value;
+        DataMode currentMode = State.CurrentMode.Value;
+        ScheduleCatalogReloadIfNeeded(currentMode);
+
+        AppConfig cfg = State.Config;
+        AutomationConfig auto = cfg.Automation;
+        var catalog = _catalog.Value;
+        string modeKey = !auto.Enabled ? "off" : auto.AdvisoryMode ? "advisory" : "active";
+        string workspaceTab = _workspaceTab.Value;
+        string activePool = _activePool.Value;
+        int enabledRuleCount = (auto.AutoAccept ? 1 : 0) + (auto.AutoPick ? 1 : 0) + (auto.AutoBan ? 1 : 0) + (auto.AramGrab ? 1 : 0);
+
+        List<SegmentedOption> poolTabOptions = GetPoolTabOptions(
+            auto.PickChampionIds.Count,
+            auto.BanChampionIds.Count,
+            auto.AramChampionIds.Count);
+
+        IReadOnlyList<int> activePoolIds = GetPoolSnapshot(activePool, PoolList(auto, activePool));
+        string activePoolTitle = activePool switch
+        {
+            "pick" => "自动选用池（Pick）",
+            "ban" => "自动禁用池（Ban）",
+            _ => "大乱斗抢英雄池（ARAM）"
+        };
+        string activePoolAccent = activePool switch
+        {
+            "pick" => "lol-tag-accent",
+            "ban" => "lol-tag-negative",
+            _ => "lol-tag-info"
+        };
+        string activePoolEmptyHint = activePool switch
+        {
+            "pick" => "尚未添加选用英雄。点击下方候选英雄即可按 #1 → #N 顺序尝试选人。",
+            "ban" => "尚未添加禁用英雄。点击下方候选英雄即可按 #1 → #N 顺序自动禁用。",
+            _ => "尚未添加大乱斗偏好英雄。出现替补席时会优先抓取靠前的英雄。"
+        };
+        bool activePoolIsLive = auto.Enabled && !auto.AdvisoryMode && activePool switch
+        {
+            "pick" => auto.AutoPick,
+            "ban" => auto.AutoBan,
+            _ => auto.AramGrab
+        };
+
+        var tickResults = _tickResults.Value;
+        string? tickNote = _tickNote.Value;
+        var hotkeyConflicts = workspaceTab == "shortcuts" ? ComputeHotkeyConflicts(auto.Shortcuts) : EmptyConflicts;
+        string? expandedScId = _expandedShortcutId.Value;
+    }
+
+    <!-- Persistent Compact Header -->
+    <div class="shrink-0 px-5 pt-4 pb-3 flex flex-col gap-2.5 border-b" style="background:var(--lol-surface-2);border-color:var(--lol-border);">
+        <div class="lol-row-between flex-wrap gap-3">
+            <div class="lol-col-tight min-w-0 lol-grow">
+                <div class="lol-row-wrap">
+                    <text class="lol-h1">自动化与快捷消息</text>
+                    <div class="@(modeKey == "active" ? "lol-pill lol-pill-win" : modeKey == "advisory" ? "lol-pill lol-pill-amber" : "lol-pill")">
+                        <text>@(modeKey == "active" ? "自动执行中" : modeKey == "advisory" ? "建议模式 · 仅提示" : "已停用 · 仅预配置")</text>
+                    </div>
+                </div>
+                <text class="lol-caption">仅辅助准备确认、选人/禁用、大乱斗替补席与发送自编模板；绝不做自动荣誉、自动接受好友邀请或自动秒退。</text>
+            </div>
+            <div class="lol-row-tight shrink-0">
+                <SegmentedControl Size="ControlSize.Small"
+                                  Options="@_modeOptions"
+                                  Value="@modeKey"
+                                  ValueChanged="@SetAutomationMode" />
+            </div>
+        </div>
+
+        <div class="lol-row-between flex-wrap gap-2">
+            <SegmentedControl Size="ControlSize.Small"
+                              Options="@_workspaceTabOptions"
+                              Value="@workspaceTab"
+                              ValueChanged="@SetWorkspaceTab" />
+            <text class="lol-caption">@(workspaceTab == "rules" ? $"已勾选 {enabledRuleCount} / 4 条规则 · 切换总模式不会清空已选开关" : workspaceTab == "shortcuts" ? $"共 {auto.Shortcuts.Count} 条模板 · 支持 {ShortcutEngine.Fields.Count} 个占位符" : "统一查看并领取任务、奖励与事件中心物品")</text>
+        </div>
+    </div>
+
+    <!-- Tab Body -->
+    <ScrollPane Class="lol-scroll">
+        <div class="lol-page-pad">
+            @if (workspaceTab == "rules")
+            {
+                <!-- Uniform 4-Row Rule List -->
+                <div @key="@("tab-rules-panel")" class="lol-panel gap-0">
+                    <div class="lol-row-between flex-wrap pb-2.5 border-b" style="border-color:var(--lol-border-subtle);">
+                        <div class="lol-col-tight">
+                            <text class="lol-h2">自动策略规则</text>
+                            <text class="lol-caption">@(modeKey == "off" ? "当前总开关已停用，以下规则与延迟可自由预配置，切回「自动执行」立即生效。" : modeKey == "advisory" ? "当前为建议模式：仅提示不代操，规则开关与延迟会完整保留。" : "后台按客户端实时阶段自动执行下列已开启的规则。")</text>
+                        </div>
+                        <div class="@(modeKey == "active" && enabledRuleCount > 0 ? "lol-tag lol-tag-positive" : "lol-tag")">
+                            <text>已开启 @enabledRuleCount / 4</text>
+                        </div>
+                    </div>
+
+                    <!-- Row 1: Auto Accept -->
+                    <div @key="@("rule-accept")" class="lol-row-between flex-wrap gap-3 py-3 border-b" style="border-color:var(--lol-border-subtle);">
+                        <div class="lol-col-tight">
+                            <Switch Label="自动接受对局"
+                                    Checked="@auto.AutoAccept"
+                                    CheckedChanged="@(v => Save(c => c.Automation.AutoAccept = v))" />
+                        </div>
+                        <div class="lol-row-tight flex-wrap">
+                            <text class="lol-caption lol-nowrap shrink-0">接受延迟（0–5 秒）</text>
+                            <NumberField Value="@((double)auto.AutoAcceptDelaySeconds)"
+                                         Min="0" Max="5" Step="1"
+                                         Size="ControlSize.Small"
+                                         Class="w-28 shrink-0"
+                                         Disabled="@(!auto.AutoAccept)"
+                                         ValueChanged="@(v => Save(c => c.Automation.AutoAcceptDelaySeconds = Math.Clamp((int)Math.Round(v), 0, 5)))" />
+                        </div>
+                    </div>
+
+                    <!-- Row 2: Auto Pick -->
+                    <div @key="@("rule-pick")" class="lol-row-between flex-wrap gap-3 py-3 border-b" style="border-color:var(--lol-border-subtle);">
+                        <div class="lol-col-tight">
+                            <Switch Label="自动选人"
+                                    Checked="@auto.AutoPick"
+                                    CheckedChanged="@(v => Save(c => c.Automation.AutoPick = v))" />
+                            @if (auto.AutoPickStrategy != "show-and-lock-in")
+                            {
+                                <text class="lol-caption pl-1">延迟仅在「先预选再等待锁定」策略下生效</text>
+                            }
+                        </div>
+                        <div class="lol-row-wrap">
+                            <Select Size="ControlSize.Small"
+                                    Class="w-44 shrink-0"
+                                    Options="@_pickStrategies"
+                                    Value="@auto.AutoPickStrategy"
+                                    Disabled="@(!auto.AutoPick)"
+                                    ValueChanged="@(v => Save(c => c.Automation.AutoPickStrategy = v))" />
+                            <div class="lol-row-tight">
+                                <text class="lol-caption lol-nowrap shrink-0">延迟（0–10 秒）</text>
+                                <NumberField Value="@((double)auto.AutoPickDelaySeconds)"
+                                             Min="0" Max="10" Step="1"
+                                             Size="ControlSize.Small"
+                                             Class="w-28 shrink-0"
+                                             Disabled="@(!auto.AutoPick || auto.AutoPickStrategy != "show-and-lock-in")"
+                                             ValueChanged="@(v => Save(c => c.Automation.AutoPickDelaySeconds = Math.Clamp((int)Math.Round(v), 0, 10)))" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Row 3: Auto Ban -->
+                    <div @key="@("rule-ban")" class="lol-row-between flex-wrap gap-3 py-3 border-b" style="border-color:var(--lol-border-subtle);">
+                        <Switch Label="自动禁用"
+                                Checked="@auto.AutoBan"
+                                CheckedChanged="@(v => Save(c => c.Automation.AutoBan = v))" />
+                        <text class="lol-caption">按禁用池顺序匹配，跳过已禁/已选</text>
+                    </div>
+
+                    <!-- Row 4: ARAM Grab -->
+                    <div @key="@("rule-aram")" class="lol-row-between flex-wrap gap-3 pt-3">
+                        <Switch Label="大乱斗抢英雄（替补席）"
+                                Checked="@auto.AramGrab"
+                                CheckedChanged="@(v => Save(c => c.Automation.AramGrab = v))" />
+                        <div class="lol-row-tight flex-wrap">
+                            <text class="lol-caption lol-nowrap shrink-0">换人等待（0–30 秒）</text>
+                            <NumberField Value="@((double)auto.AramSwapDelaySeconds)"
+                                         Min="0" Max="30" Step="1"
+                                         Size="ControlSize.Small"
+                                         Class="w-28 shrink-0"
+                                         Disabled="@(!auto.AramGrab)"
+                                         ValueChanged="@(v => Save(c => c.Automation.AramSwapDelaySeconds = Math.Clamp((int)Math.Round(v), 0, 30)))" />
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Tabbed Champion Priority Pool Editor -->
+                <div @key="@("tab-rules-pools")" class="lol-panel gap-3">
+                    <div class="lol-row-between flex-wrap gap-2">
+                        <SegmentedControl Size="ControlSize.Small"
+                                          Options="@poolTabOptions"
+                                          Value="@activePool"
+                                          ValueChanged="@(v => _activePool.Value = v)" />
+                        <div class="lol-row-tight flex-wrap">
+                            <text class="lol-caption">支持中文、英文及 @ChampionNicknames.Count 位英雄俗称搜索</text>
+                            <Button Variant="ButtonVariant.Ghost"
+                                    Size="ControlSize.Small"
+                                    Disabled="@_catalogLoading.Value"
+                                    OnClick="@(_ => LoadChampionCatalog(force: true))">
+                                <Icon Document="@ArcIcons.RefreshCw" Size="13px" />
+                                <text>@(_catalogLoading.Value ? "加载中…" : $"英雄库 ({catalog.Count})")</text>
+                            </Button>
+                        </div>
+                    </div>
+
+                    @if (!string.IsNullOrEmpty(_catalogError.Value))
+                    {
+                        <div class="lol-banner-amber">
+                            <text class="lol-caption lol-amber lol-grow">@_catalogError.Value</text>
+                            <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => LoadChampionCatalog(force: true))">
+                                <text>重试</text>
+                            </Button>
+                        </div>
+                    }
+
+                    <ChampionPoolEditor @key="@($"pool-{activePool}")"
+                                        Backend="@State.Backend"
+                                        Catalog="@catalog"
+                                        SelectedIds="@activePoolIds"
+                                        PoolTitle="@activePoolTitle"
+                                        AccentTagClass="@activePoolAccent"
+                                        EmptyHint="@activePoolEmptyHint"
+                                        IsActiveRule="@activePoolIsLive"
+                                        OnAdd="@(cid => AddToPool(activePool, cid))"
+                                        OnRemove="@(cid => RemoveFromPool(activePool, cid))"
+                                        OnMove="@((idx, delta) => MoveInPool(activePool, idx, delta))"
+                                        OnMoveToTop="@(idx => MovePoolToTop(activePool, idx))"
+                                        OnClear="@(() => ClearPool(activePool))" />
+                </div>
+
+                <!-- Subtle Diagnostic Footer -->
+                <div @key="@("tab-rules-diag")" class="lol-panel-muted gap-2">
+                    <div class="lol-row-between flex-wrap gap-2">
+                        <div class="lol-row-tight flex-wrap">
+                            <Icon Document="@ArcIcons.Terminal" Size="13px" />
+                            <text class="lol-caption">立即按当前客户端阶段评估一次规则</text>
+                        </div>
+                        <Button Variant="ButtonVariant.Secondary"
+                                Size="ControlSize.Small"
+                                Disabled="@_tickRunning.Value"
+                                OnClick="@(_ => RunTickOnce())">
+                            <Icon Document="@ArcIcons.Play" Size="12px" />
+                            <text>@(_tickRunning.Value ? "试跑中…" : "手动试跑一次")</text>
+                        </Button>
+                    </div>
+
+                    @if (!string.IsNullOrEmpty(tickNote) || tickResults.Count > 0)
+                    {
+                        <div class="@(tickResults.Any(r => r.Executed) ? "lol-panel gap-2" : "lol-banner-amber flex-col items-stretch gap-2")">
+                            <div class="lol-row-between flex-wrap">
+                                <div class="lol-row-tight flex-wrap">
+                                    <Icon Document="@(tickResults.Any(r => r.Executed) ? ArcIcons.CircleCheck : ArcIcons.CircleAlert)" Size="14px" />
+                                    <text class="lol-h3">@(tickNote ?? "手动试跑结果")</text>
+                                    @if (!string.IsNullOrEmpty(_tickTime.Value))
+                                    {
+                                        <div class="lol-tag"><text class="lol-mono">@_tickTime.Value</text></div>
+                                    }
+                                </div>
+                                <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => ClearTickBanner())">
+                                    <Icon Document="@ArcIcons.X" Size="13px" />
+                                </Button>
+                            </div>
+                            @if (tickResults.Count > 0)
+                            {
+                                <div class="lol-col gap-1">
+                                    @for (int ti = 0; ti < tickResults.Count; ti++)
+                                    {
+                                        var tr = tickResults[ti];
+                                        <div @key="@($"tick-{ti}-{tr.ActionType}-{tr.ActionId}")" class="lol-row-between flex-wrap gap-2">
+                                            <div class="lol-row-tight flex-wrap">
+                                                <div class="@(tr.Executed ? "lol-tag lol-tag-positive" : "lol-tag lol-tag-warning")">
+                                                    <text>@(tr.Executed ? "已执行" : "跳过")</text>
+                                                </div>
+                                                <text class="lol-h3">@FormatUtils.AutomationActionLabel(tr.ActionType)</text>
+                                                @if (tr.ChampionId > 0)
+                                                {
+                                                    <text class="lol-caption">@ChampionNameOf(tr.ChampionId)</text>
+                                                }
+                                            </div>
+                                            <text class="lol-caption">@tr.Reason</text>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+            else if (workspaceTab == "shortcuts")
+            {
+                <!-- Shortcuts Header + Toggleable Send Parameters -->
+                <div @key="@("tab-shortcuts-head")" class="lol-panel gap-2">
+                    <div class="lol-row-between flex-wrap gap-2">
+                        <div class="lol-col-tight">
+                            <text class="lol-h2">快捷消息模板（共 @auto.Shortcuts.Count 条）</text>
+                            <text class="lol-caption">点击卡片右上角「展开」编辑内容与占位符；同一时刻仅展开一条，避免长页面滚动。</text>
+                        </div>
+                        <div class="lol-row-wrap">
+                            <Button Variant="@(_showSendParams.Value ? ButtonVariant.Primary : ButtonVariant.Secondary)"
+                                    Size="ControlSize.Small"
+                                    OnClick="@(_ => _showSendParams.Value = !_showSendParams.Peek())">
+                                <Icon Document="@ArcIcons.Settings" Size="12px" />
+                                <text>发送参数</text>
+                            </Button>
+                            <ConfirmActionButton @key="@("sc-reset-defaults")"
+                                                 Label="恢复默认"
+                                                 ConfirmLabel="确认恢复"
+                                                 ConfirmHint="将覆盖当前全部快捷消息"
+                                                 Icon="@ArcIcons.RefreshCw"
+                                                 Variant="ButtonVariant.Ghost"
+                                                 Size="ControlSize.Small"
+                                                 OnConfirm="@(() => ResetShortcutsToDefault())" />
+                            <Button Variant="ButtonVariant.Primary" Size="ControlSize.Small" OnClick="@(_ => AddShortcut())">
+                                <Icon Document="@ArcIcons.Plus" Size="13px" />
+                                <text>新增快捷消息</text>
+                            </Button>
+                        </div>
+                    </div>
+
+                    @if (_showSendParams.Value)
+                    {
+                        <div @key="@("sc-send-params")" class="lol-panel-muted">
+                            <div class="lol-row-wrap gap-4">
+                                <div class="lol-row-tight">
+                                    <text class="lol-caption lol-nowrap shrink-0">发送间隔（ms）</text>
+                                    <NumberField Value="@((double)auto.ShortcutSendIntervalMs)"
+                                                 Min="65" Max="3500" Step="5"
+                                                 Size="ControlSize.Small"
+                                                 Class="w-28 shrink-0"
+                                                 ValueChanged="@(v => Save(c => c.Automation.ShortcutSendIntervalMs = AppConfigDefaults.ClampShortcutInterval((int)Math.Round(v))))" />
+                                </div>
+                                <div class="lol-row-tight">
+                                    <text class="lol-caption lol-nowrap shrink-0">近战局数</text>
+                                    <NumberField Value="@((double)auto.ShortcutRecentGameCount)"
+                                                 Min="1" Max="10" Step="1"
+                                                 Size="ControlSize.Small"
+                                                 Class="w-28 shrink-0"
+                                                 ValueChanged="@(v => Save(c => c.Automation.ShortcutRecentGameCount = AppConfigDefaults.ClampShortcutRecentGames((int)Math.Round(v))))" />
+                                </div>
+                                <text class="lol-caption">多行消息按间隔逐条发送，范围 65–3500 ms；战绩占位符统计最近 1–10 局。</text>
+                            </div>
+                        </div>
+                    }
+                </div>
+
+                @if (auto.Shortcuts.Count == 0)
+                {
+                    <EmptyStateView @key="@("sc-empty")"
+                                    Icon="@ArcIcons.Keyboard"
+                                    Title="还没有快捷消息"
+                                    Description="点击右上角「新增快捷消息」创建第一条模板，或恢复默认预设。"
+                                    ActionLabel="恢复默认模板"
+                                    OnAction="@(() => ResetShortcutsToDefault())" />
+                }
+                else
+                {
+                    <div @key="@("sc-list")" class="lol-col gap-2">
+                        @for (int si = 0; si < auto.Shortcuts.Count; si++)
+                        {
+                            int sPos = si;
+                            ShortcutDefinition cur = auto.Shortcuts[si];
+                            string curId = cur.Id;
+                            string? conflictLabel = hotkeyConflicts.TryGetValue(curId, out var cLbl) ? cLbl : null;
+                            bool isExpanded = expandedScId == curId;
+
+                            <ShortcutEditorCard @key="curId"
+                                                Shortcut="@cur"
+                                                Index="@sPos"
+                                                TotalCount="@auto.Shortcuts.Count"
+                                                ConflictWithLabel="@conflictLabel"
+                                                Expanded="@isExpanded"
+                                                OnPreview="@PreviewShortcutAsync"
+                                                OnToggleExpand="@(() => ToggleExpandShortcut(curId))"
+                                                OnUpdate="@(mutate => UpdateShortcut(curId, mutate))"
+                                                OnMove="@(delta => MoveShortcut(sPos, delta))"
+                                                OnDelete="@(() => DeleteShortcut(curId))"
+                                                OnCaptureChanged="@OnShortcutCaptureChanged" />
+                        }
+                    </div>
+                }
+            }
+            else
+            {
+                <ClaimCenter @key="@("auto-claims")" Backend="@State.Backend" />
+            }
+        </div>
+    </ScrollPane>
+</div>
+
+@code {
+    public AppState State { get; set; } = null!;
+
+    private readonly State<string> _workspaceTab = new("rules");
+    private readonly State<string> _activePool = new("pick");
+    private readonly State<bool> _showSendParams = new(false);
+    private readonly State<string?> _expandedShortcutId = new((string?)null);
+
+    private readonly State<IReadOnlyList<ChampionOverview>> _catalog = new([]);
+    private readonly State<bool> _catalogLoading = new(false);
+    private readonly State<string?> _catalogError = new((string?)null);
+
+    private readonly State<bool> _tickRunning = new(false);
+    private readonly State<IReadOnlyList<AutomationActionResult>> _tickResults = new([]);
+    private readonly State<string?> _tickNote = new((string?)null);
+    private readonly State<string> _tickTime = new("");
+    private readonly State<int> _rev = new(0);
+
+    private Dictionary<int, ChampionOverview> _championById = new();
+    private CancellationTokenSource? _cts;
+    private DataMode? _loadedCatalogMode;
+    private DataMode? _pendingReloadMode;
+    private bool _shortcutCapturing;
+    private bool _unmounted;
+
+    private static readonly Dictionary<string, string> EmptyConflicts = new(StringComparer.Ordinal);
+    private int _poolPickCount = -1;
+    private int _poolBanCount = -1;
+    private int _poolAramCount = -1;
+    private List<SegmentedOption> _cachedPoolTabOptions = [];
+    private int[] _pickSnapshot = [];
+    private int[] _banSnapshot = [];
+    private int[] _aramSnapshot = [];
+
+    private List<SegmentedOption> GetPoolTabOptions(int pickCount, int banCount, int aramCount)
+    {
+        if (_cachedPoolTabOptions.Count == 3 &&
+            _poolPickCount == pickCount &&
+            _poolBanCount == banCount &&
+            _poolAramCount == aramCount)
+            return _cachedPoolTabOptions;
+
+        _poolPickCount = pickCount;
+        _poolBanCount = banCount;
+        _poolAramCount = aramCount;
+        _cachedPoolTabOptions =
+        [
+            new("pick", $"选用池 ({pickCount})"),
+            new("ban", $"禁用池 ({banCount})"),
+            new("aram", $"大乱斗池 ({aramCount})")
+        ];
+        return _cachedPoolTabOptions;
+    }
+
+    private IReadOnlyList<int> GetPoolSnapshot(string pool, List<int> source)
+    {
+        if (pool == "pick") return SyncSnapshot(ref _pickSnapshot, source);
+        if (pool == "ban") return SyncSnapshot(ref _banSnapshot, source);
+        return SyncSnapshot(ref _aramSnapshot, source);
+    }
+
+    private static int[] SyncSnapshot(ref int[] snap, List<int> source)
+    {
+        if (snap.Length == source.Count)
+        {
+            bool same = true;
+            for (int i = 0; i < snap.Length; i++)
+            {
+                if (snap[i] != source[i]) { same = false; break; }
+            }
+            if (same) return snap;
+        }
+        snap = source.Count == 0 ? [] : source.ToArray();
+        return snap;
+    }
+
+    private static readonly List<SegmentedOption> _modeOptions =
+    [
+        new("off", "已停用"),
+        new("advisory", "仅提示"),
+        new("active", "自动执行")
+    ];
+
+    private static readonly List<SegmentedOption> _workspaceTabOptions =
+    [
+        new("rules", "自动策略"),
+        new("shortcuts", "快捷消息"),
+        new("claims", "奖励领取")
+    ];
+
+    private static readonly List<SelectOption> _pickStrategies =
+    [
+        new("just-show", "仅预选亮出（不锁定）"),
+        new("show-and-lock-in", "先预选再等待锁定"),
+        new("lock-in-immediately", "直接锁定")
+    ];
+
+    protected override void OnMount()
+    {
+        _unmounted = false;
+        _cts = new CancellationTokenSource();
+        _expandedShortcutId.Value = State.Config.Automation.Shortcuts.FirstOrDefault()?.Id;
+        LoadChampionCatalog(force: false);
+    }
+
+    protected override void OnUnmount()
+    {
+        _unmounted = true;
+        ClearShortcutCapture();
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _cts = null;
+    }
+
+    private void ClearShortcutCapture()
+    {
+        if (!_shortcutCapturing) return;
+        _shortcutCapturing = false;
+        State.Backend.SetShortcutCapture(false);
+    }
+
+    private void OnShortcutCaptureChanged(bool capturing)
+    {
+        _shortcutCapturing = capturing;
+        State.Backend.SetShortcutCapture(capturing);
+    }
+
+    private void SetWorkspaceTab(string tab)
+    {
+        if (string.Equals(_workspaceTab.Peek(), tab, StringComparison.Ordinal)) return;
+        if (string.Equals(_workspaceTab.Peek(), "shortcuts", StringComparison.Ordinal))
+            ClearShortcutCapture();
+        _workspaceTab.Value = tab;
+    }
+
+    private void SetAutomationMode(string mode)
+    {
+        Save(c =>
+        {
+            switch (mode)
+            {
+                case "off":
+                    c.Automation.Enabled = false;
+                    break;
+                case "advisory":
+                    c.Automation.Enabled = true;
+                    c.Automation.AdvisoryMode = true;
+                    break;
+                case "active":
+                    c.Automation.Enabled = true;
+                    c.Automation.AdvisoryMode = false;
+                    break;
+            }
+        });
+    }
+
+    private void ScheduleCatalogReloadIfNeeded(DataMode currentMode)
+    {
+        if (_loadedCatalogMode == currentMode || _pendingReloadMode == currentMode || _catalogLoading.Peek())
+            return;
+        _pendingReloadMode = currentMode;
+        UiDispatcher.Post(() =>
+        {
+            if (_unmounted) return;
+            _pendingReloadMode = null;
+            LoadChampionCatalog(force: false);
+        });
+    }
+
+    private void LoadChampionCatalog(bool force)
+    {
+        if (_catalogLoading.Peek()) return;
+        DataMode mode = State.CurrentMode.Peek();
+        if (!force && _loadedCatalogMode == mode && _catalog.Peek().Count > 0) return;
+
+        _catalogLoading.Value = true;
+        _catalogError.Value = null;
+        ILolBackend backend = State.Backend;
+        CancellationToken ct = _cts?.Token ?? CancellationToken.None;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var list = await backend.GetChampionsAsync(ct: ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || _unmounted) return;
+                var map = new Dictionary<int, ChampionOverview>(list.Count);
+                foreach (var c in list) map.TryAdd(c.Id, c);
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted) return;
+                    _loadedCatalogMode = mode;
+                    _championById = map;
+                    _catalog.Value = list;
+                    _catalogLoading.Value = false;
+                    _rev.Value++;
+                });
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted) return;
+                    _catalogError.Value = $"加载英雄列表失败：{ex.Message}";
+                    _catalogLoading.Value = false;
+                });
+            }
+        });
+    }
+
+    private string ChampionNameOf(int id) =>
+        _championById.TryGetValue(id, out var c) ? c.Name : $"英雄 #{id}";
+
+    private static List<int> PoolList(AutomationConfig auto, string pool) => pool switch
+    {
+        "pick" => auto.PickChampionIds,
+        "ban" => auto.BanChampionIds,
+        _ => auto.AramChampionIds
+    };
+
+    private void AddToPool(string pool, int championId)
+    {
+        Save(c =>
+        {
+            var list = PoolList(c.Automation, pool);
+            if (!list.Contains(championId)) list.Add(championId);
+        });
+    }
+
+    private void RemoveFromPool(string pool, int championId)
+    {
+        Save(c => PoolList(c.Automation, pool).Remove(championId));
+    }
+
+    private void MoveInPool(string pool, int index, int delta)
+    {
+        Save(c =>
+        {
+            var list = PoolList(c.Automation, pool);
+            int target = index + delta;
+            if (index < 0 || index >= list.Count || target < 0 || target >= list.Count) return;
+            (list[index], list[target]) = (list[target], list[index]);
+        });
+    }
+
+    private void MovePoolToTop(string pool, int index)
+    {
+        Save(c =>
+        {
+            var list = PoolList(c.Automation, pool);
+            if (index <= 0 || index >= list.Count) return;
+            int id = list[index];
+            list.RemoveAt(index);
+            list.Insert(0, id);
+        });
+    }
+
+    private void ClearPool(string pool)
+    {
+        Save(c => PoolList(c.Automation, pool).Clear());
+    }
+
+    private void Save(Action<AppConfig> mutate)
+    {
+        AppConfig cfg = State.Config;
+        mutate(cfg);
+        State.SaveConfig(cfg);
+        _rev.Value++;
+    }
+
+    private void RunTickOnce()
+    {
+        if (_tickRunning.Peek()) return;
+        _tickRunning.Value = true;
+        ILolBackend backend = State.Backend;
+        CancellationToken ct = _cts?.Token ?? CancellationToken.None;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var results = await backend.RunAutomationTickAsync(ct).ConfigureAwait(false);
+                if (_unmounted) return;
+                string ts = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted) return;
+                    _tickResults.Value = results;
+                    _tickTime.Value = ts;
+                    _tickNote.Value = results.Count == 0
+                        ? "本次未触发任何操作（请确认已连接客户端、已切至「自动执行」且处于对应阶段）"
+                        : $"本次共评估 {results.Count} 项，执行 {results.Count(r => r.Executed)} 项";
+                    _tickRunning.Value = false;
+                    _rev.Value++;
+                });
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted) return;
+                    _tickResults.Value = [];
+                    _tickTime.Value = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+                    _tickNote.Value = $"手动试跑失败：{ex.Message}";
+                    _tickRunning.Value = false;
+                    _rev.Value++;
+                });
+            }
+        });
+    }
+
+    private void ClearTickBanner()
+    {
+        _tickResults.Value = [];
+        _tickNote.Value = null;
+        _tickTime.Value = "";
+    }
+
+    private static Dictionary<string, string> ComputeHotkeyConflicts(IReadOnlyList<ShortcutDefinition> shortcuts)
+    {
+        var conflicts = new Dictionary<string, string>(StringComparer.Ordinal);
+        var byKey = new Dictionary<string, List<ShortcutDefinition>>(StringComparer.Ordinal);
+
+        foreach (var sc in shortcuts)
+        {
+            if (!sc.Enabled || string.IsNullOrWhiteSpace(sc.Key)) continue;
+            string normKey = sc.Key.Trim().ToUpperInvariant();
+            if (!byKey.TryGetValue(normKey, out var bucket))
+            {
+                bucket = [];
+                byKey[normKey] = bucket;
+            }
+            bucket.Add(sc);
+        }
+
+        foreach (var bucket in byKey.Values)
+        {
+            if (bucket.Count < 2) continue;
+            foreach (var sc in bucket)
+            {
+                ShortcutDefinition? other = bucket.FirstOrDefault(x => x.Id != sc.Id);
+                if (other is null) continue;
+                conflicts[sc.Id] = string.IsNullOrWhiteSpace(other.Label) ? "未命名快捷消息" : other.Label.Trim();
+            }
+        }
+        return conflicts;
+    }
+
+    private void ToggleExpandShortcut(string id)
+    {
+        _expandedShortcutId.Value = _expandedShortcutId.Peek() == id ? null : id;
+    }
+
+    private void UpdateShortcut(string id, Action<ShortcutDefinition> mutate)
+    {
+        Save(c =>
+        {
+            ShortcutDefinition? target = c.Automation.Shortcuts.FirstOrDefault(s => s.Id == id);
+            if (target is not null) mutate(target);
+        });
+    }
+
+    private void AddShortcut()
+    {
+        string newId = $"custom-{Guid.NewGuid():N}"[..15];
+        var sc = new ShortcutDefinition
+        {
+            Id = newId,
+            Label = "新快捷消息",
+            Key = "",
+            Target = "ally",
+            Template = "{team}{position} {name}：{rank}",
+            Enabled = true
+        };
+        _expandedShortcutId.Value = newId;
+        Save(c => c.Automation.Shortcuts.Add(sc));
+    }
+
+    private void ResetShortcutsToDefault()
+    {
+        ClearShortcutCapture();
+        var defaults = AppConfigDefaults.CreateDefaultShortcuts();
+        _expandedShortcutId.Value = defaults.FirstOrDefault()?.Id;
+        Save(c => c.Automation.Shortcuts = defaults);
+        AppHost.Toast("已恢复默认快捷消息", $"已重置为默认 {defaults.Count} 条模板", ToastTone.Success);
+    }
+
+    private void MoveShortcut(int index, int delta)
+    {
+        Save(c =>
+        {
+            var list = c.Automation.Shortcuts;
+            int target = index + delta;
+            if (index < 0 || index >= list.Count || target < 0 || target >= list.Count) return;
+            (list[index], list[target]) = (list[target], list[index]);
+        });
+    }
+
+    private void DeleteShortcut(string id)
+    {
+        if (_expandedShortcutId.Peek() == id)
+            _expandedShortcutId.Value = null;
+        Save(c => c.Automation.Shortcuts.RemoveAll(s => s.Id == id));
+    }
+
+    private Task<IReadOnlyList<string>> PreviewShortcutAsync(ShortcutDefinition sc) =>
+        State.Backend.PreviewShortcutAsync(sc, _cts?.Token ?? CancellationToken.None);
+}

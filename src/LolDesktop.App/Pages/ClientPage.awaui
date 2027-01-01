@@ -1,0 +1,367 @@
+@namespace LolDesktop.App.Shell.Pages
+
+<div class="lol-page">
+    @{
+        _ = State.StateRev.Value;
+        _ = _rev.Value;
+        ConnectionState conn = State.Connection.Value;
+        DataMode mode = State.CurrentMode.Value;
+        FixturePreviewOptions opts = State.PreviewOptions.Value;
+        var entries = State.Backend.GetClientInstallations();
+        var failures = _failures.Value;
+        string? launchingId = _launchingId.Value;
+        string? copiedId = _copiedId.Value;
+        bool diagOpen = _diagOpen.Value;
+    }
+
+    <ScrollPane Class="lol-scroll">
+        <div class="lol-page-pad">
+            <!-- Hero -->
+            <div class="lol-panel">
+                <div class="lol-row-between flex-wrap">
+                    <div class="lol-row">
+                        @if (AppIconHelper.MarkImageSource is { } mark)
+                        {
+                            <Image Source="@mark" Class="lol-icon-xl rounded-lg" />
+                        }
+                        <div class="lol-col-tight">
+                            <text class="lol-h1">客户端与连接</text>
+                            <text class="lol-caption">@(mode == DataMode.Fixture ? "当前为演示预览模式（确定性数据）" : conn.Status == ConnectionStatus.Connected ? $"已连接 {conn.RiotId} · {FormatUtils.RegionLabel(conn.PlatformId)}" : "未检测到运行中的英雄联盟客户端")</text>
+                        </div>
+                    </div>
+                    <div class="lol-row-tight flex-wrap">
+                        @if (conn.Status == ConnectionStatus.Connected)
+                        {
+                            <Button Variant="ButtonVariant.Primary" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.Live)">
+                                <text>去看当前对局 →</text>
+                            </Button>
+                        }
+                        <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(e => _ = State.RefreshConnectionAsync())">
+                            <Icon Document="@ArcIcons.RefreshCw" Size="13px" />
+                            <text>重新探测</text>
+                        </Button>
+                        <Button Variant="@(conn.Status == ConnectionStatus.Connected ? ButtonVariant.Secondary : ButtonVariant.Primary)"
+                                Size="ControlSize.Small"
+                                OnClick="@(_ => State.SwitchMode(mode == DataMode.Live ? DataMode.Fixture : DataMode.Live))">
+                            <text>@(mode == DataMode.Live ? "切换到演示预览" : "切换到实时 LCU")</text>
+                        </Button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Interactive Fixture Invariant Lab -->
+            @if (mode == DataMode.Fixture)
+            {
+                <div class="lol-panel gap-2">
+                    <div class="lol-row-between flex-wrap gap-2">
+                        <text class="lol-h2">演示边界开关（无需开客户端即可验证全部界面不变量）</text>
+                        <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.Live)">
+                            <text>前往对局查看 →</text>
+                        </Button>
+                    </div>
+                    <div class="lol-row-wrap">
+                        <Switch Label="红方视角 (selfSide=red)" Checked="@opts.SelfSideRed" CheckedChanged="@(v => State.UpdatePreviewOptions(opts with { SelfSideRed = v }))" />
+                        <Switch Label="房间阶段 (phase=room)" Checked="@opts.PhaseRoom" CheckedChanged="@(v => State.UpdatePreviewOptions(opts with { PhaseRoom = v }))" />
+                        <Switch Label="帧含伤害数据 (frameDamage)" Checked="@opts.FrameDamage" CheckedChanged="@(v => State.UpdatePreviewOptions(opts with { FrameDamage = v }))" />
+                        <Switch Label="含本机录制 (recording=1)" Checked="@opts.HasRecording" CheckedChanged="@(v => State.UpdatePreviewOptions(opts with { HasRecording = v, RecordedGames = v ? 1 : 0 }))" />
+                    </div>
+                </div>
+            }
+
+            <!-- Detected Client Launchers -->
+            <div class="lol-panel gap-3">
+                <text class="lol-h2">检测到的客户端启动入口（共 @entries.Count 项）</text>
+                @if (entries.Count == 0)
+                {
+                    <div class="lol-empty">
+                        <text class="lol-caption">未探测到本机安装路径。探测顺序：注册表 HKCU\Software\Tencent\LOL → RiotClientInstalls.json → 固定盘符 WeGameApps\英雄联盟。</text>
+                    </div>
+                }
+                else
+                {
+                    <div class="lol-client-grid">
+                        @for (int i = 0; i < entries.Count; i++)
+                        {
+                            var entry = entries[i];
+                            string eid = entry.Id;
+                            string epath = entry.Path;
+                            string hint = EntryHint(entry);
+                            bool isLaunching = launchingId == eid;
+                            bool isCopied = copiedId == eid;
+                            ImageSource? cIcon = AppIconHelper.ClientIcon(eid);
+
+                            <div @key="eid" class="lol-panel-muted gap-2">
+                                <div class="lol-row">
+                                    @if (cIcon is not null)
+                                    {
+                                        <Image Source="@cIcon" Class="lol-icon-md rounded" />
+                                    }
+                                    <div class="lol-col-tight min-w-0 lol-grow">
+                                        <div class="lol-row-tight">
+                                            <text class="lol-h3 lol-truncate">@entry.Label</text>
+                                            @if (i == 0)
+                                            {
+                                                <div class="lol-tag lol-tag-accent"><text>优先</text></div>
+                                            }
+                                        </div>
+                                        <text class="lol-caption">@entry.Detail</text>
+                                    </div>
+                                </div>
+                                <text class="lol-caption">@hint</text>
+                                <text class="lol-caption lol-mono lol-truncate">@epath</text>
+                                <div class="lol-row-tight">
+                                    <Button Variant="ButtonVariant.Primary"
+                                            Size="ControlSize.Small"
+                                            Disabled="@isLaunching"
+                                            OnClick="@(_ => Launch(eid))">
+                                        <text>@(isLaunching ? "启动中…" : "启动")</text>
+                                    </Button>
+                                    <Button Variant="ButtonVariant.Ghost"
+                                            Size="ControlSize.Small"
+                                            OnClick="@(_ => CopyPath(eid, epath))">
+                                        <Icon Document="@(isCopied ? ArcIcons.Check : ArcIcons.Copy)" Size="12px" />
+                                        <text>@(isCopied ? "已复制" : "复制路径")</text>
+                                    </Button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+
+            <!-- Runtime Facts (5 KPIs) -->
+            <div class="lol-panel gap-2">
+                <text class="lol-h2">运行时连接事实</text>
+                <div class="lol-kpi-grid">
+                    <div class="lol-kpi">
+                        <text class="lol-kpi-label">连接状态</text>
+                        <text class="lol-h2">@FormatUtils.ConnectionStatusLabel(conn.Status)</text>
+                        <text class="lol-kpi-sub">@(conn.Status == ConnectionStatus.Connected ? "实时监听中" : "等待客户端")</text>
+                    </div>
+                    <div class="lol-kpi">
+                        <text class="lol-kpi-label">当前账号</text>
+                        <text class="lol-h2 lol-truncate">@conn.RiotId</text>
+                        <text class="lol-kpi-sub">@(mode == DataMode.Fixture ? "演示账号" : "当前登录")</text>
+                    </div>
+                    <div class="lol-kpi">
+                        <text class="lol-kpi-label">召唤师等级</text>
+                        <text class="lol-h2 lol-mono">@(conn.SummonerLevel is { } lvl ? $"Lv.{lvl}" : "—")</text>
+                        <text class="lol-kpi-sub">账号进度</text>
+                    </div>
+                    <div class="lol-kpi">
+                        <text class="lol-kpi-label">所在大区</text>
+                        <text class="lol-h2">@FormatUtils.RegionLabel(conn.PlatformId)</text>
+                        <text class="lol-kpi-sub lol-mono">@(conn.PlatformId ?? "—")</text>
+                    </div>
+                    <div class="lol-kpi">
+                        <text class="lol-kpi-label">客户端阶段</text>
+                        <text class="lol-h2">@FormatUtils.PhaseLabel(conn.Phase)</text>
+                        <text class="lol-kpi-sub">@(conn.Phase ?? "None")</text>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Client First-Aid -->
+            <ClientFirstAid @key="@("client-firstaid")"
+                            Backend="@State.Backend"
+                            OnStatus="@(msg => AppHost.Toast("客户端急救", msg))" />
+
+            <!-- Collapsible HTTP Failure Diagnostics Panel -->
+            <div class="lol-panel gap-2">
+                <div class="lol-row-between flex-wrap">
+                    <div class="lol-row-tight">
+                        <Icon Document="@ArcIcons.Terminal" Size="14px" />
+                        <text class="lol-h2">HTTP 请求失败诊断</text>
+                        <div class="@(failures.Count > 0 ? "lol-tag lol-tag-warning" : "lol-tag")">
+                            <text>@failures.Count 条</text>
+                        </div>
+                    </div>
+                    <div class="lol-row-tight">
+                        <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => RefreshFailures())">
+                            <Icon Document="@ArcIcons.RefreshCw" Size="12px" />
+                            <text>刷新</text>
+                        </Button>
+                        @if (failures.Count > 0)
+                        {
+                            <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => CopyDiagnostics(failures))">
+                                <Icon Document="@ArcIcons.Copy" Size="12px" />
+                                <text>复制诊断</text>
+                            </Button>
+                        }
+                        <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(_ => ToggleDiagnostics())">
+                            <Icon Document="@(diagOpen ? ArcIcons.ChevronUp : ArcIcons.ChevronDown)" Size="12px" />
+                            <text>@(diagOpen ? "收起" : "展开")</text>
+                        </Button>
+                    </div>
+                </div>
+                <text class="lol-caption">记录最近的 LCU / SGP 4xx、429 与 5xx 失败请求环形缓冲，无需翻日志即可定位接口限流或异常。</text>
+
+                @if (diagOpen)
+                {
+                    @if (failures.Count == 0)
+                    {
+                        <div class="lol-panel-muted">
+                            <text class="lol-caption">暂无 HTTP 失败记录，接口通信正常。</text>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="lol-col gap-1.5">
+                            @for (int fi = 0; fi < failures.Count; fi++)
+                            {
+                                var item = failures[fi];
+                                string statusCls = item.StatusCode >= 500
+                                    ? "lol-tag lol-tag-negative"
+                                    : item.StatusCode >= 400
+                                        ? "lol-tag lol-tag-warning"
+                                        : "lol-tag";
+                                string ts = item.TimestampMs > 0
+                                    ? DateTimeOffset.FromUnixTimeMilliseconds(item.TimestampMs).LocalDateTime.ToString("HH:mm:ss", CultureInfo.InvariantCulture)
+                                    : "—";
+                                <div @key="@($"fail-{fi}-{item.TimestampMs}-{item.Endpoint}")" class="lol-panel-muted gap-1">
+                                    <div class="lol-row-between flex-wrap">
+                                        <div class="lol-row-tight min-w-0">
+                                            <div class="lol-tag"><text class="lol-mono">@item.Method</text></div>
+                                            <div class="@statusCls">
+                                                <text class="lol-mono">@item.StatusCode</text>
+                                            </div>
+                                            <text class="lol-h3 lol-mono lol-truncate">@item.Endpoint</text>
+                                        </div>
+                                        <text class="lol-caption lol-mono">@ts</text>
+                                    </div>
+                                    @if (!string.IsNullOrWhiteSpace(item.Summary))
+                                    {
+                                        <text class="lol-caption">@item.Summary</text>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                }
+            </div>
+        </div>
+    </ScrollPane>
+</div>
+
+@code {
+    public AppState State { get; set; } = null!;
+
+    private readonly State<string?> _launchingId = new((string?)null);
+    private readonly State<string?> _copiedId = new((string?)null);
+    private readonly State<bool> _diagOpen = new(false);
+    private readonly State<IReadOnlyList<FailedRequestEntry>> _failures = new([]);
+    private readonly State<int> _rev = new(0);
+
+    private CancellationTokenSource? _copyCts;
+    private CancellationTokenSource? _launchCts;
+    private bool _unmounted;
+
+    protected override void OnMount()
+    {
+        _unmounted = false;
+        RefreshFailures();
+    }
+
+    protected override void OnUnmount()
+    {
+        _unmounted = true;
+        _copyCts?.Cancel();
+        _copyCts?.Dispose();
+        _copyCts = null;
+        _launchCts?.Cancel();
+        _launchCts?.Dispose();
+        _launchCts = null;
+    }
+
+    private static string EntryHint(ClientLaunchEntry entry)
+    {
+        string id = (entry.Id ?? "").ToLowerInvariant();
+        if (id.Contains("wegame", StringComparison.Ordinal))
+            return "推荐国服使用：通过 WeGame 拉起客户端可保留区服记忆与登录态。";
+        if (id.Contains("riot", StringComparison.Ordinal))
+            return "适合外服 / 台服或多账号切换，打开 Riot Client 后再进入游戏。";
+        if (id.Contains("league", StringComparison.Ordinal) || id.Contains("lol", StringComparison.Ordinal))
+            return "直接拉起英雄联盟主程序；若为国服且需要登录校验，建议优先使用 WeGame。";
+        return "点击「启动」会尝试拉起该安装入口，启动后上方会自动探测 LCU 连接。";
+    }
+
+    private void Launch(string id)
+    {
+        if (_launchingId.Peek() is not null) return;
+        _launchingId.Value = id;
+        _rev.Value++;
+
+        ClientLaunchResult res = State.Backend.LaunchClient(id);
+        AppHost.Toast(res.Ok ? "已发送启动指令" : "启动失败", res.Reason, res.Ok ? ToastTone.Success : ToastTone.Warning);
+
+        _launchCts?.Cancel();
+        _launchCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _launchCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(1200, cts.Token).ConfigureAwait(false);
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted || cts.IsCancellationRequested) return;
+                    if (_launchingId.Peek() == id) _launchingId.Value = null;
+                    _rev.Value++;
+                });
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
+    private void CopyPath(string id, string path)
+    {
+        _ = AppHost.CopyTextAsync(path);
+        _copiedId.Value = id;
+        _rev.Value++;
+
+        _copyCts?.Cancel();
+        _copyCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _copyCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(1800, cts.Token).ConfigureAwait(false);
+                UiDispatcher.Post(() =>
+                {
+                    if (_unmounted || cts.IsCancellationRequested) return;
+                    if (_copiedId.Peek() == id) _copiedId.Value = null;
+                    _rev.Value++;
+                });
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
+    private void RefreshFailures()
+    {
+        _failures.Value = State.Backend.GetRecentHttpFailures();
+        _rev.Value++;
+    }
+
+    private void ToggleDiagnostics()
+    {
+        bool next = !_diagOpen.Peek();
+        _diagOpen.Value = next;
+        if (next) RefreshFailures();
+    }
+
+    private void CopyDiagnostics(IReadOnlyList<FailedRequestEntry> items)
+    {
+        var lines = items.Select(f =>
+        {
+            string ts = f.TimestampMs > 0
+                ? DateTimeOffset.FromUnixTimeMilliseconds(f.TimestampMs).LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+                : "—";
+            return $"[{ts}] {f.Method} {f.StatusCode} {f.Endpoint} — {f.Summary}";
+        });
+        _ = AppHost.CopyTextAsync(string.Join("\n", lines));
+    }
+}

@@ -1,31 +1,25 @@
-# Dependencies
-frontend/node_modules/
-# Root-level node_modules holds @native-sdk/cli, which build.zig resolves as a
-# Zig module. It is an installed dependency, not source.
-node_modules/
+# .NET / AwAUI
+reference/
+**/bin/
+**/obj/
+.vs/
+.DS_Store
+*.user
+artifacts/
+dist/
+release/
+TestResults/
 
-# Frontend build output
-frontend/dist/
-
-# Zig build output and caches
+# Local tools & caches kept when switching between main / zig-v3.2.0 / rust-v2.0.0
+.codegraph/
+.workbuddy/
 .zig-cache/
 zig-out/
-# 曾有一份 249KB 的 live-lobby 调试转储被误提交且无人引用（已删）。
-# 当前代码不再产出它；留着这条只是防止旧构建步骤再次把它带进版本库。
-.zig-cache-current-lobby.json
-
-# macOS metadata
-.DS_Store
-
-# Native SDK local artifacts
 .native/
-
-# 界面视觉验证的临时目录（无头 Chrome 的截图 / DOM 转储 / CDP 探针 + 浏览器 profile）。
-# 这些东西只在本地调试时产生，不该进版本库。
+node_modules/
+frontend/node_modules/
+frontend/dist/
 frontend/.verify/
 /.verify/
-
-# 校验脚本的重定向日志（`vue-tsc` / `vitest` 前台跑会被超时 SIGTERM，所以一律写文件再看）。
-# 命名不固定（tsc.log / vt-all.log / lint.log / bt.log…），所以整类忽略；仓库里没有任何被跟踪的 *.log。
-frontend/.tsc.log
+target/
 *.log

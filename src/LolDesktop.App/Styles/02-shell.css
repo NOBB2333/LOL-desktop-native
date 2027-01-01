@@ -1,0 +1,220 @@
+/* ==========================================================================
+   LolDesktop Studio Shell — Viewport-Locked Frame, Grouped Collapsible Rail,
+   48px Broadcast Topbar & Inline Runtime Error Banner
+   ========================================================================== */
+.lol-shell {
+  width: 100%; height: 100%;
+  display: flex; flex-direction: row;
+  background: var(--lol-surface-0);
+  color: var(--arc-foreground);
+  font-family: var(--lol-font-sans);
+  font-size: 13px; line-height: 1.45;
+  overflow: hidden;
+}
+
+.lol-rail {
+  width: 218px; flex-shrink: 0;
+  display: flex; flex-direction: column;
+  background: var(--lol-surface-1);
+  border-right: 1px solid var(--lol-border);
+  padding: 0 10px 12px 10px; gap: 6px;
+}
+.lol-rail-compact { width: 66px; align-items: center; padding: 0 8px 12px 8px; }
+
+.lol-rail-brand {
+  height: 54px; flex-shrink: 0;
+  display: flex; flex-direction: row; align-items: center; justify-content: space-between;
+  padding: 0 6px; gap: 8px;
+}
+.lol-brand-group { display: flex; flex-direction: row; align-items: center; gap: 10px; min-width: 0; }
+.lol-brand-icon { width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0; }
+.lol-brand-title { font-size: 14.5px; font-weight: 700; color: var(--arc-foreground); white-space: nowrap; }
+.lol-brand-sub { font-size: 10.5px; color: var(--arc-text-muted); white-space: nowrap; }
+
+.lol-rail-nav {
+  flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none;
+  display: flex; flex-direction: column; gap: 3px; padding-top: 4px;
+}
+.lol-nav-section-label {
+  font-size: 10px; font-weight: 700; letter-spacing: 0.08em;
+  color: var(--arc-text-muted);
+  padding: 8px 10px 2px 10px;
+}
+
+.lol-nav-item {
+  height: 36px; width: 100%; padding: 0 11px;
+  display: flex; flex-direction: row; align-items: center; gap: 10px;
+  border-radius: var(--lol-r-md); border: 1px solid transparent; border-left: 3px solid transparent;
+  color: var(--arc-text-secondary); font-size: 13px; font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--lol-dur-fast) var(--lol-ease-out),
+              color var(--lol-dur-fast) var(--lol-ease-out),
+              transform var(--lol-dur-press) var(--lol-ease-out);
+}
+.lol-nav-item-compact { width: 44px; height: 40px; padding: 0; border-left-width: 1px; justify-content: center; }
+.lol-nav-item:active { transform: scale(0.97); }
+.lol-nav-item-active {
+  background: var(--lol-accent-soft);
+  color: var(--lol-accent);
+  border-color: var(--lol-accent-border);
+  border-left-color: var(--lol-accent);
+  font-weight: 650;
+}
+@media (hover: hover) and (pointer: fine) {
+  .lol-nav-item:hover { background: var(--arc-ghost-raised-hover); color: var(--arc-foreground); }
+  .lol-nav-item-active:hover { background: var(--lol-accent-soft); color: var(--lol-accent); }
+}
+
+.lol-rail-footer {
+  flex-shrink: 0; display: flex; flex-direction: column; gap: 5px;
+  padding-top: 8px; border-top: 1px solid var(--lol-border-subtle);
+}
+.lol-status-chip {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 7px 10px; border-radius: var(--lol-r-md);
+  background: var(--lol-surface-2); border: 1px solid var(--lol-border-subtle);
+  cursor: pointer;
+}
+.lol-status-chip:hover { border-color: var(--lol-border-strong); }
+.lol-rail-utils { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 4px; }
+
+.lol-workspace {
+  flex: 1; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+
+.lol-topbar {
+  height: 48px; flex-shrink: 0;
+  display: flex; flex-direction: row; align-items: center; justify-content: space-between;
+  padding: 0 0 0 18px; gap: 8px;
+  background: var(--lol-surface-2);
+  border-bottom: 1px solid var(--lol-border);
+}
+.lol-topbar-left { display: flex; flex-direction: row; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; }
+.lol-topbar-drag { flex: 1; min-width: 24px; align-self: stretch; }
+.lol-topbar-right { display: flex; flex-direction: row; align-items: center; gap: 8px; height: 100%; flex-shrink: 0; }
+.lol-topbar-native-pad { padding-right: 18px; }
+.lol-topbar-caption {
+  height: 100%; display: flex; flex-direction: row; align-items: stretch;
+  margin-left: 6px; padding-left: 6px;
+  border-left: 1px solid var(--lol-border-subtle);
+  flex-shrink: 0;
+}
+.lol-topbar-title { font-size: 14.5px; font-weight: 700; color: var(--arc-foreground); white-space: nowrap; }
+
+.lol-account-pill {
+  display: flex; flex-direction: row; align-items: center; gap: 7px;
+  max-width: 150px; min-width: 0; overflow: hidden;
+  padding: 3px 9px 3px 4px; border-radius: var(--lol-r-pill);
+  background: var(--lol-surface-1); border: 1px solid var(--lol-border);
+  cursor: pointer;
+}
+.lol-account-pill:hover { border-color: var(--lol-accent-border); }
+
+.lol-error-banner {
+  flex-shrink: 0;
+  display: flex; flex-direction: row; align-items: center; gap: 8px;
+  padding: 7px 16px;
+  background: var(--lol-red-soft); border-bottom: 1px solid var(--lol-red-border);
+  color: var(--lol-red); font-size: 12.5px; font-weight: 500;
+}
+
+.lol-viewport {
+  flex: 1; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+
+/* Global Topbar SuperSearch Omnibox (Ctrl+K) */
+.lol-super-anchor {
+  position: relative;
+  display: flex; align-items: center;
+  flex-shrink: 0;
+  margin-left: 8px;
+}
+.lol-super-search {
+  width: 270px;
+  transition: width var(--lol-dur-fast) var(--lol-ease-out);
+}
+.lol-super-search-open {
+  width: 310px;
+}
+.lol-super-bar {
+  height: 30px;
+  display: flex; flex-direction: row; align-items: center; gap: 6px;
+  padding: 0 8px 0 10px;
+  border-radius: var(--lol-r-pill);
+  background: var(--lol-surface-1);
+  border: 1px solid var(--lol-border);
+  cursor: text;
+  transition: border-color var(--lol-dur-fast) var(--lol-ease-out),
+              box-shadow var(--lol-dur-fast) var(--lol-ease-out);
+}
+.lol-super-search-open .lol-super-bar,
+.lol-super-bar:hover {
+  border-color: var(--lol-accent-border);
+}
+.lol-super-input {
+  flex: 1; min-width: 0;
+  height: 24px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--arc-foreground);
+  font-size: 12px;
+  padding: 0;
+}
+.lol-super-clear {
+  width: 18px; height: 18px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--lol-r-pill);
+  color: var(--arc-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.lol-super-clear:hover {
+  background: var(--arc-ghost-raised-hover);
+  color: var(--arc-foreground);
+}
+.lol-super-kbd {
+  font-size: 10px;
+  font-family: var(--lol-font-mono);
+  color: var(--arc-text-muted);
+  background: var(--lol-surface-2);
+  border: 1px solid var(--lol-border-subtle);
+  border-radius: 4px;
+  padding: 1px 5px;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.lol-super-dropdown {
+  position: absolute; top: 100%; left: 0; margin-top: 6px; z-index: 830;
+  width: 380px; max-width: 90vw; max-height: 360px; overflow-y: auto; scrollbar-width: thin;
+  padding: 6px;
+  border-radius: var(--lol-r-lg);
+  background: var(--lol-surface-3);
+  border: 1px solid var(--lol-border-strong);
+  box-shadow: var(--lol-shadow-float);
+  display: flex; flex-direction: column; gap: 3px;
+}
+.lol-super-item {
+  display: flex; flex-direction: row; align-items: center; gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--lol-r-md);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color var(--lol-dur-fast) var(--lol-ease-out),
+              border-color var(--lol-dur-fast) var(--lol-ease-out);
+}
+.lol-super-item:hover {
+  background: var(--lol-surface-1);
+  border-color: var(--lol-border-subtle);
+}
+.lol-super-item-primary {
+  background: var(--lol-accent-soft);
+  border-color: var(--lol-accent-border);
+}
+.lol-super-item-primary:hover {
+  background: var(--lol-accent-soft);
+  border-color: var(--lol-accent);
+}

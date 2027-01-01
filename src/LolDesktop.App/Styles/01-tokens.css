@@ -1,0 +1,105 @@
+/* ==========================================================================
+   LolDesktop Design Tokens — Layered on AwA.Arc 0.3.11 OKLCH Reactive Engine
+   Fixes LOL-desktop-native's dark-mode contrast defect by explicitly tuning
+   ALL foreground & soft surface pairs for WCAG AA (>= 4.5:1) in both modes.
+   ========================================================================== */
+:root {
+  --lol-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+                   "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --lol-font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono",
+                   Consolas, Menlo, monospace;
+
+  /* 3-Tier Surface Hierarchy */
+  --lol-surface-0: var(--arc-background);
+  --lol-surface-1: var(--arc-surface-muted);
+  --lol-surface-2: var(--arc-surface);
+  --lol-surface-3: var(--arc-popover, var(--arc-surface));
+
+  --lol-border: var(--arc-border);
+  --lol-border-subtle: var(--arc-border-subtle);
+  --lol-border-strong: var(--arc-border-strong, var(--arc-border));
+
+  /* Semantic Game & Team Tokens (Light Mode — High Contrast) */
+  --lol-accent: oklch(0.49 0.10 182);
+  --lol-accent-soft: oklch(0.945 0.032 178);
+  --lol-accent-border: oklch(0.76 0.075 180);
+
+  --lol-blue: oklch(0.46 0.145 256);
+  --lol-blue-soft: oklch(0.95 0.028 252);
+  --lol-blue-border: oklch(0.77 0.095 254);
+
+  --lol-red: oklch(0.50 0.185 26);
+  --lol-red-soft: oklch(0.955 0.028 24);
+  --lol-red-border: oklch(0.80 0.095 26);
+
+  --lol-win: oklch(0.47 0.14 150);
+  --lol-win-soft: oklch(0.95 0.032 150);
+  --lol-win-border: oklch(0.78 0.09 150);
+
+  --lol-amber: oklch(0.50 0.15 58);
+  --lol-amber-soft: oklch(0.955 0.045 78);
+  --lol-amber-border: oklch(0.80 0.11 72);
+
+  /* Dedicated Gold Coin token (distinct from --lol-amber warning!) */
+  --lol-gold: oklch(0.54 0.13 84);
+  --lol-gold-soft: oklch(0.955 0.045 92);
+
+  --lol-stage-bg: oklch(0.16 0.018 245);
+  --lol-stage-fg: oklch(0.91 0.010 245);
+  --lol-backdrop: oklch(0.14 0.015 255 / 0.54);
+
+  --lol-r-sm: 6px;
+  --lol-r-md: 8px;
+  --lol-r-lg: 12px;
+  --lol-r-pill: 999px;
+
+  --lol-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --lol-dur-press: 110ms;
+  --lol-dur-fast: 150ms;
+  --lol-dur-base: 200ms;
+
+  scrollbar-color: oklch(0.68 0.014 255 / 0.58) transparent;
+
+  --lol-shadow-float: 0 10px 28px -6px oklch(0.18 0.02 255 / 0.14),
+                      0 2px 6px -1px oklch(0.18 0.02 255 / 0.08);
+  --lol-shadow-card: 0 1px 2px oklch(0.18 0.02 255 / 0.04);
+}
+
+/* Verified AwA.Arc 0.3.11 dark-mode root selector — brightened foregrounds clear AA 4.5:1 */
+[data-arc-theme="dark"] {
+  --lol-accent: oklch(0.76 0.12 180);
+  --lol-accent-soft: oklch(0.25 0.042 182);
+  --lol-accent-border: oklch(0.45 0.08 180);
+
+  --lol-blue: oklch(0.74 0.13 250);
+  --lol-blue-soft: oklch(0.24 0.045 252);
+  --lol-blue-border: oklch(0.44 0.09 250);
+
+  --lol-red: oklch(0.72 0.16 26);
+  --lol-red-soft: oklch(0.25 0.055 24);
+  --lol-red-border: oklch(0.46 0.11 26);
+
+  --lol-win: oklch(0.74 0.14 152);
+  --lol-win-soft: oklch(0.24 0.048 152);
+  --lol-win-border: oklch(0.44 0.09 152);
+
+  --lol-amber: oklch(0.79 0.135 76);
+  --lol-amber-soft: oklch(0.26 0.052 68);
+  --lol-amber-border: oklch(0.48 0.10 72);
+
+  --lol-gold: oklch(0.82 0.135 88);
+  --lol-gold-soft: oklch(0.27 0.052 86);
+
+  scrollbar-color: oklch(0.56 0.018 255 / 0.72) transparent;
+
+  --lol-shadow-float: 0 14px 36px -6px oklch(0.05 0 0 / 0.56),
+                      0 2px 8px -1px oklch(0.05 0 0 / 0.36);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --lol-dur-press: 0ms;
+    --lol-dur-fast: 0ms;
+    --lol-dur-base: 110ms;
+  }
+}

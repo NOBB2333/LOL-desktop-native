@@ -1,0 +1,27 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <Deterministic>true</Deterministic>
+    <Version Condition="'$(Version)' == ''">4.0.0</Version>
+    <!-- A plain build remains isolated from production. -->
+    <LolDesktopBuildFlavor Condition="'$(LolDesktopBuildFlavor)' == ''">Development</LolDesktopBuildFlavor>
+    <DefineConstants Condition="'$(LolDesktopBuildFlavor)' == 'Production'">$(DefineConstants);LOLDESKTOP_PRODUCTION</DefineConstants>
+    <!-- Compute target desktop OS early (before restore) matching AwAUI.Desktop.App semantics -->
+    <LolDesktopTargetOS Condition="'$(LolDesktopTargetOS)' == '' and $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))">Windows</LolDesktopTargetOS>
+    <LolDesktopTargetOS Condition="'$(LolDesktopTargetOS)' == '' and $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))">macOS</LolDesktopTargetOS>
+    <LolDesktopTargetOS Condition="'$(LolDesktopTargetOS)' == '' and $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('linux'))">Linux</LolDesktopTargetOS>
+    <LolDesktopTargetOS Condition="'$(LolDesktopTargetOS)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">Windows</LolDesktopTargetOS>
+    <LolDesktopTargetOS Condition="'$(LolDesktopTargetOS)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">macOS</LolDesktopTargetOS>
+    <LolDesktopTargetOS Condition="'$(LolDesktopTargetOS)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">Linux</LolDesktopTargetOS>
+  </PropertyGroup>
+  <Target Name="ValidateLolDesktopBuildFlavor" BeforeTargets="PrepareForBuild"
+          Condition="'$(LolDesktopBuildFlavor)' != 'Development' and '$(LolDesktopBuildFlavor)' != 'Production'">
+    <Error Text="LolDesktopBuildFlavor must be Development or Production." />
+  </Target>
+</Project>

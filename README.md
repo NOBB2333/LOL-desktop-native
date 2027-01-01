@@ -1,205 +1,207 @@
-<div align="center">
+# 桌上英雄联盟 · AwAUI (v4.0.0)
 
-# 桌上英雄联盟 · Native
+[![Version](https://img.shields.io/badge/version-4.0.0-2563eb)](#)
+[![.NET 11](https://img.shields.io/badge/.NET-11%20%7C%20C%23%2015-512bd4)](#环境准备推荐-mise-零污染管理)
+[![AwAUI](https://img.shields.io/badge/AwAUI-0.3.32%20GPU%20RHI-0f766e)](#v40-第一性原理重构与核心亮点)
+[![AwA.Arc](https://img.shields.io/badge/AwA.Arc-0.3.11-7c3aed)](#v40-第一性原理重构与核心亮点)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20arm64-0284c7)](#快速开发验证与发布打包)
 
-《英雄联盟》客户端的桌面伴侣。查战绩、看对局、找玩家、发消息，全部离线直连本机客户端。
+> 基于 **`.NET 11` / `C# 15` + `AwAUI 0.3.32`（纯 C# GPU 自绘，无 WebView2）+ `AwA.Arc 0.3.11`** 的《英雄联盟》本地桌面伴侣重构版。  
+> 由 `LOL-desktop-native`（Zig + Vue 3）以**第一性原理**重写架构与交互体验，工程布局与开发规范对齐 `OpenCap`。
 
-基于 [Native SDK](https://github.com/vercel-labs/native) —— Zig 原生宿主 + Vue 3 界面，
-**不引入 Electron**。
-
-[![平台](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square)](#安装)
-[![版本](https://img.shields.io/badge/version-2.6.0-C89B3C?style=flat-square)](docs/changes/CHANGELOG.md)
-
-</div>
+> **分支说明与许可证**
+>
+> | 分支 | 技术栈 | 版本 | 状态 |
+> | :--- | :--- | :--- | :--- |
+> | `main` | .NET 11 / C# 15 + AwAUI 0.3.32 | **v4.0.0** | 当前主线（Active） |
+> | `zig-v3.2.0` | Zig 0.16 + Native SDK + Vue 3 | **v3.2.0** | 冻结归档 |
+> | `rust-v2.0.0` | Rust + Tauri 2 + Vue 3 | **v2.0.0** | 冻结归档（导入自 `LOL-desktop@1b852c2`，已移除原私钥） |
+>
+> 本仓库统一采用 **[AGPL-3.0-only](LICENSE)** 许可证；根目录 `announcements/` 保留用于公告读取。
 
 ---
 
-## 这是什么
+## 界面预览
 
-一个常驻在本机的 LoL 助手。它**不读取游戏内存、不注入、不改客户端文件**——所有数据都来自
-官方客户端自己在本地开的那几个接口（LCU 与 Live Client Data），加上 Riot 的公开战绩服务。
+> 以下截图均来自应用内置 `--fixture` 演示模式实拍（无需启动游戏客户端即可复现）。
 
-这意味着两件事：**不封号**（用的是官方接口，和客户端自己在做的事一样），
-以及**必须开着客户端**（它没起来时页面会明确告诉你，而不是显示一份假数据）。
+### 1. 首页工作台
+![首页工作台](docs/screenshots/01-dashboard.png)
 
-## 功能
+KPI 走势、隐藏分 MMR 与国服双倍胜点卡识别、国服 8 大区概览、常用英雄 Top 3、国服版本公告。
 
-<table>
-<tr><td width="50%" valign="top">
+### 2. 对局工作台
+![对局工作台](docs/screenshots/02-live-workbench.png)
 
-**首页** — 今天的战况一眼看完
+BSI 队伍均衡度、AD/AP 物理法伤比例、BP 实时倒计时、2 列近战卡片、GPU 打野路线图。
 
-<img src="docs/image/首页_战况概览.png" alt="首页：账号、战绩与实时对局状态">
+### 3. 玩家详情抽屉
+![玩家详情抽屉](docs/screenshots/03-player-drawer.png)
 
-</td><td width="50%" valign="top">
+双行蓝红 5v5 切换条、评分维度拆解、自定义备注、历史相遇。
 
-**战绩** — 逐局明细，可按英雄/模式筛
+### 4. 深度观战复盘
+![深度观战复盘](docs/screenshots/04-match-spectate.png)
 
-<img src="docs/image/战绩页_查询与列表.png" alt="战绩页：查询、概览与对局列表">
+`.rofl` 回放预检、7 维分路评分、16 特征胜率走势与防抖转折点、28 建筑 GPU 小地图。
 
-</td></tr>
-<tr><td valign="top">
+### 5. 战绩查询双栏索引
+![战绩查询双栏索引](docs/screenshots/05-matches-detail.png)
 
-**对局详情** — 十人阵容与 BP、观战面板、事件流
+11 列完整记分板、禁选详情、JSON / 29 列 CSV 导出。
 
-<img src="docs/image/战绩页_对局详情.png" alt="对局详情：十人阵容与 BP、观战面板">
+### 6. 英雄与技能库
+![英雄与技能库](docs/screenshots/06-champions-aram.png)
 
-</td><td valign="top">
+排位 / 大乱斗 / 斗魂三模式、OP.GG 大乱斗 9 项平衡修正、152+ 俗称与动态别名同步、对位克制。
 
-**对局分析** — 逐分钟走位、经济曲线、每波团
+### 7. 自动化与快捷消息
+![自动化与快捷消息](docs/screenshots/07-automation.png)
 
-<img src="docs/image/战绩页_对局分析.png" alt="对局分析：走位地图与每波团">
+三态模式不丢配置、三页签工作台、可搜索 Pick/Ban/ARAM 优先级池、内联热键录制与冲突检测、一键领奖。
 
-</td></tr>
-<tr><td valign="top">
+### 8. 公共 `MatchDetailCard` 复盘卡片
+![公共 MatchDetailCard 复盘卡片](docs/screenshots/08-match-cards.png)
 
-**自动化** — 快捷消息、事件响应、定时动作
+召唤师技能/符文双堆叠、伤害占比条、7 格出装与右侧 5v5 迷你阵容。
 
-<img src="docs/image/自动化_快捷消息规则.png" alt="自动化页：快捷消息与规则">
+---
 
-</td><td valign="top">
+## v4.0 第一性原理重构与核心亮点
 
-**客户端** — 启动器与连接状态
+| 维度 | 重构方案 |
+| :--- | :--- |
+| **零 WebView2 / 零跨进程 JSON 桥接** | 从 Zig ↔ WebView2 的跨进程命令序列化迁移至进程内强类型 C# 15 记录，直接驱动 AwAUI 响应式 `State<T>`；全应用使用纯 C# GPU RHI 自绘，消除浏览器内核常驻内存与进程间通信开销。 |
+| **`LolDesktop.Core` 单一真源** | 将原本分散在 Zig 与 TypeScript 中的重复逻辑收口为单一真源，包含 `JungleCampCatalog`、`PlayerTagEngine`、`AppConfigDefaults` v25、`LineupPairing`、`StructuresMap`（28 建筑）、`TeamfightAnalyzer`、`RecordingLineup`、`WinProbEngine`（16 特征逻辑回归胜率模型 + 防抖转折点）、`HiddenMmrEstimator` 与 `MatchExportFormatter`（JSON / 29 列 UTF-8 BOM CSV）。 |
+| **连接池 + WAMP 实时推送 + 熔断诊断** | `LcuHttpClient` 维护 3 条持久化 `SocketsHttpHandler` 连接池（LCU/Riot Loopback、Live Client Data `127.0.0.1:2999` 900ms 超时、公网 HTTPS / Bearer SGP），配合 `OriginBudget` 分域限流与 HTTP 429 冷却熔断、`LcuWebSocketClient` WAMP 事件推送，以及 32 条失败请求环形诊断缓冲区（`RecentFailureCapacity = 32`）。 |
+| **DRY 公共组件与 GPU 高频叶子** | 战绩/历史/相遇视图复用 `MatchDetailCard`、`MatchParticipantTable`、`BanDetailsStrip`、`TenPlayerSwitcher`、`PlayerDetailDrawer`、`EmptyStateView` 等公共组件；小地图（`MinimapSurfaceLeaf`）、经济差面积图（`GoldDiffChartLeaf`）、三形状事件时间轴（`TimelineSliderLeaf`）与打野路线图（`JungleRouteMapLeaf`）隔离在独立 GPU `DrawingSurface` 叶子中，并完整修复深色模式 `[data-arc-theme="dark"]` 全语义 OKLCH 对比度。 |
+| **NativeAOT / 裁剪友好** | 全链采用 `System.Text.Json` 源生成（`LolJsonContext` / `LolPrettyJsonContext`）、`[LibraryImport]` 源生成 Win32 P/Invoke 与 `partial` 自定义组件，支持零依赖发布。 |
+| **内置 Fixture 边界实验室** | 无需启动游戏即可在「客户端」页实时切换 `红方视角 (selfSide=red)`、`房间阶段 (phase=room)`、`帧含伤害数据 (frameDamage)`、`含本机录制 (recording=1)`，直接回归验证核心显示与不变量。 |
 
-<img src="docs/image/客户端页_启动与连接状态.png" alt="客户端页：启动器与连接状态">
+---
 
-</td></tr>
-</table>
+## 工程结构（6 个工程）
 
-### 展开说说
-
-- **对局分析**：十人阵容、符文、装备、K/D/A 与团队占比；地图上的**逐分钟走位**（真实采样点与插值
-  分开呈现）；**每波团**自动从击杀事件推导，可切换看输出、承伤、经济与出装。
-  阵亡的圆点会灰化、读秒，并**钉在倒地处不动**。
-- **玩家查询**：输入 `名字#编号` 即可跨大区查人（不用先选大区），支持**英雄俗称**搜索
-  （输入「瞎」能找到盲僧）。等级与段位支持批量查询。
-- **对局录制**（可选，默认关）：在本机打的时候按固定间隔采样，事后能拖动时间轴回看这一局的
-  走位、装备与 KDA 变化。**只录你自己在打的局**，数据全在本机，只留最近几局。
-- **实时状态**：好友的在线状态与「正在玩什么」只有好友列表拿得到——这是接口本身的边界，
-  陌生人的实时状态在本地没有端点。
-
-## 安装
-
-从 [Releases](https://github.com/NOBB2333/LOL-desktop-native/releases) 下载
-`lol-desktop-native.exe`，双击即可。
-
-- 单个 exe，前端资源与 WebView2 加载器都已嵌入，**不需要额外安装运行时**。
-- 默认**请求管理员权限**——因为游戏通常以管理员运行，不对齐的话游戏内快捷发送会被系统拦截。
-  可以在设置里关掉，代价是游戏内发送可能失效。
-- 需要 **Windows 10/11**（WebView2 已内置在 Win11，Win10 若缺失会自动提示安装）。
-
-## 开发
-
-需要 **Node.js 24.15.0**（见 `.node-version`）、**pnpm 12**、**Zig 0.16** 和 Native SDK CLI。
-
-> 前端依赖**必须**用 pnpm：仓库提交的是 `frontend/pnpm-lock.yaml`。
-> 用 `npm install --prefix frontend` 会把仓库根的 `package.json` 以
-> `"lol-desktop-native-root": "file:.."` 写进 `frontend/package.json`，每次安装都会复发。
-
-```sh
-pnpm install
-pnpm run frontend:dev      # 只起 Vite；浏览器预览自动走 fixture，不用开客户端
-zig build dev -Dplatform=windows   # 起 Native WebView 壳
-```
-
-常用入口统一收在仓库根的 `package.json`：
-
-| 命令 | 用途 |
-|---|---|
-| `pnpm run check:static` | 版本 + 命令面 + lint + `vue-tsc`，秒级，提交前跑 |
-| `pnpm run check` | `check:static` + 后端测试 + 前端测试 |
-| `pnpm run test` / `test:sandbox` | 后端测试（后者是沙箱环境的替代路径） |
-| `pnpm run frontend:build` / `frontend:test` | 前端构建 / 测试 |
-| `pnpm run version:set 3.0.0` | 改版本并同步全部派生字段 |
-| `pnpm run bridge:check` | 校验 `app.json` ↔ Zig 命令表 ↔ 前端调度器一致 |
-| `pnpm run native:check` | `native check . --strict` |
-
-没有 Windows SDK 时，可以用无窗口平台验证构建图：`zig build -Dplatform=null`。
-
-Native SDK 路径、开发端口、LCU 探测超时、证书策略、更新检查地址等都读 `config/native.json`，
-也可以显式传 `-Dnative-sdk-path=...`。应用运行时不依赖项目自定义环境变量。
-
-## 打包
-
-```sh
-zig build package -Dpackage-target=windows
-native doctor --strict
-```
-
-也可以直接双击 `scripts/build.cmd`（macOS/Linux 用 `scripts/build.sh`）。产物：
+与 [`LolDesktop.slnx`](LolDesktop.slnx) 完全一致：
 
 ```text
-zig-out/package/lol-desktop-native.exe
+LolDesktop.slnx
+├── src/
+│   ├── LolDesktop.Core/      # 领域模型、SQLite WAL 分域存储、单一真源算法与确定性 Fixture
+│   ├── LolDesktop.Lcu/       # 3 池 SocketsHttpHandler、OriginBudget 限流熔断、32 条诊断缓冲、Lockfile 发现、SGP 8 子区路由、WAMP WebSocket、24 MB LCU 资产缓存
+│   ├── LolDesktop.Platform/  # 条件编译 Win32 原生能力（LibraryImport：SendInput、WH_KEYBOARD_LL 全局热键、客户端探测与启动）
+│   ├── LolDesktop.Services/  # Live/Fixture 双后端、时间线 SGP 合并、技能解析、本机对局录制、自动化引擎、打野分析
+│   └── LolDesktop.App/       # AwAUI 0.3.32 + 9 个 .awaui 页面 + Tailwind v4 + AwA.Arc 0.3.11 + 公共组件与 GPU 观战叶子
+└── tests/
+    └── LolDesktop.Tests/     # xUnit v3 单元测试与不变量回归套件
 ```
 
-首次启动会自动解包到 `%LOCALAPPDATA%/lol-desktop-native/runtime/<版本>-<内容哈希>`，
-因此 exe 不依赖旁边的 `resources/` 或 DLL。
+---
 
-## 项目结构
+## 环境准备（推荐 `mise` 零污染管理）
 
-```text
-src/
-  main.zig              宿主入口、窗口与权限策略
-  backend.zig           命令表（唯一真相来源）、运行时与 handler 注册
-  backend/              各功能模块（录制、技能、资产、自动化、事件…）
-  lcu/                  LCU lockfile 发现与 loopback HTTPS
-  storage/              SQLite（配置与各类缓存）
-frontend/
-  src/views/            页面
-  src/components/       组件
-  src/services/         桥接层：native.ts（真机） / browserBackend.ts（预览 fixture）
-docs/
-  README.md             文档地图（该看哪份、哪份已过期）
-  design/               现行约定（改代码前先读）
-  reports/              阶段性报告（带日期，写完即定型）
-  changes/              变更记录
-  archive/              历史归档
-  image/                README 用图
+仓库根目录提供了 [`mise.toml`](mise.toml)，一行命令即可在隔离环境中准备好全部构建与便携式链接工具链，**无需安装动辄数 GB 的 Visual Studio Installer**：
+
+```toml
+# mise.toml
+[tools]
+dotnet = "11"
+"github:Jake-Shadle/xwin" = "0.10.0"
+"conda:lld" = "23.1.7"
 ```
 
-## 文档
+```sh
+# 1. 安装/激活工具链（.NET 11 SDK + xwin 0.10.0 + LLVM lld 23.1.7）
+mise install
 
-全部文档的地图（哪份是现行约定、哪份已过期）见 **[docs/README.md](docs/README.md)**。
-常读的几份：
+# 2. 验证 SDK 版本（global.json 锁定 11.0.100，rollForward: latestFeature）
+dotnet --version
+```
 
-- **[界面不变量](docs/design/界面不变量.md)** — 时间线、阵容配对、观战面板、每波团、
-  技能面板的硬约定。**动这些代码前先读这份**。
-- **[明确不做的功能](docs/design/明确不做的功能.md)** — 哪些不做、为什么不做。
-  每条同时标出了可扩展落点：不做是产品取向，不是做不到。
-- **[变更记录](docs/changes/CHANGELOG.md)** — 各版本做了什么。
-- **[架构评估](docs/reports/架构评估_2026-09-13.md)** — 后端竖切的决策过程。
-- **[时间线调研](docs/reports/时间线调研_2026-09-24.md)** — 赛事级时间线的数据源证据。
-  核心结论：本地接口**没有**伤害数据，「某一波团的输出」必须换到 SGP 的 `DETAILS`。
-- **[改造方案与执行记录](docs/reports/改造方案与执行记录_2026-09-22.md)** — 版本单一源与命令面一致性防线。
+> 说明：`xwin` 与 `conda:lld`（`lld-link`）用于拉取并链接便携式 Windows CRT/SDK 布局，使本机在无 Visual Studio C++ 工作负载的情况下也能执行 NativeAOT 编译链接。
 
-## 版本与命令面
+---
 
-**应用版本只有一个手工维护来源：`app.json` 的 `version`。** 用
-`pnpm run version:set <SemVer>`（**必须三段**）修改，它会同步 `package.json`、
-`build.zig.zon`、`package-lock.json` 和浏览器预览 fixture 等派生字段；
-`pnpm run version:check` 会断言 `src/` 下没有硬编码的当前版本字面量。
+## 快速开发、验证与发布打包
 
-> 打包 CI 会断言 git tag 等于 `v` + `app.json.version`——只打 tag 不 bump 会直接失败。
+### 常用开发与验证命令
 
-**命令面只有一个真相来源：`src/backend.zig` 的 `command_table`。** 每个命令的名字和并发通道
-写在同一行，`command_names`、`commandLane()` 和 bridge policy 都从它派生。新增命令的顺序是：
+```sh
+# 静态检查（.awaui 标记 + Tailwind v4 / CSS 诊断）
+awaui check src/LolDesktop.App
 
-1. `command_table` 加一行
-2. `app.json` 的 `bridge.commands` 声明
-3. 补前端适配函数与调度通道
+# 编译整个解决方案
+dotnet build LolDesktop.slnx
 
-`pnpm run bridge:check` 会校验三者一致（2026-09-22 之前没有这道防线，曾有 4 条命令注册了但清单
-一直没声明）。
+# 运行单元测试与不变量回归
+dotnet test tests/LolDesktop.Tests/LolDesktop.Tests.csproj
 
-## 数据与隐私
+# 启动桌面应用（默认连接本机 LCU；加 --fixture 直接进入演示预览模式）
+dotnet run --project src/LolDesktop.App/LolDesktop.App.csproj -- --fixture
+```
 
-数据目录由 `config/native.json` 的 `dataDirName` 决定，Windows 默认
-`%LOCALAPPDATA%\lol-desktop-native\Data`（配置、SQLite、导出都在这里）。
-WebView2 用户数据在 `...\Cache\WebView2`，不会在 exe 旁生成运行目录。
+### 发布打包（Windows）
 
-**LCU 令牌、lockfile、SQLite 连接和 Windows 输入模拟永远不进入页面。** WebView2 里的页面没有
-`fs`、进程枚举、全局键盘钩子，也不能绕过 LCU 的自签名证书校验——所以这些逻辑必须在 Zig 层，
-不能塞进 Vue 的 `fetch`。
+默认生成**真正单文件 NativeAOT 可执行程序**（无外部 `Assets/` 目录、无伴随 `e_sqlite3.dll`，可直接双击运行）：
 
-对局录制默认**关闭**，只在你本机打的时候采样，数据只存本机。回放文件（`.rofl`）**不是必需依赖**，
-不会被自动上传或下载。
+```powershell
+# 零参数一键打包（自动识别本机架构与 Directory.Build.props 中的版本号）
+.\scripts\package-release.ps1
+pwsh -NoProfile -File scripts/package-release.ps1
+mise run pack
+
+# 输出：dist/LolDesktop-4.0.0-win-x64.exe 与 dist/LolDesktop-4.0.0-win-x64.exe.sha256
+```
+
+常用参数与环境变量（见 [`scripts/package-release.ps1`](scripts/package-release.ps1)）：
+
+| 选项 / 环境变量 | 说明 |
+| :--- | :--- |
+| `-Rid win-x64 \| win-arm64` | 目标平台（可选，默认按本机架构自动识别）。本机同架构默认启用单文件 NativeAOT，跨架构自动回退为自包含 + 部分裁剪（`PublishTrimmed=true`、`TrimMode=partial`）。 |
+| `-Version 4.0.0` | 覆盖产物版本号（可选，默认读取 [`Directory.Build.props`](Directory.Build.props) 中的 `<Version>`）。 |
+| `-Archive` | 在单文件 NativeAOT 模式下同时生成 `.zip` 压缩包与 `.zip.sha256`。 |
+| `-SkipArchive` | 在非 AOT 多文件回退模式下跳过 zip 压缩，仅输出独立可运行目录。 |
+| `$env:LOLDESKTOP_AOT='false'` | 未安装 VC++ 链接器且未准备 `xwin` 时，显式回退为自包含 + 裁剪多文件模式打包（可选值：`auto` / `true` / `false`）。 |
+| `$env:LOLDESKTOP_XWIN_DIR='<path>'` | 指向由 `xwin` 生成的便携式 Windows CRT/SDK 目录，启用无 Visual Studio 的 `lld-link` NativeAOT 链接（未设置时自动探测 `%LOCALAPPDATA%\lol-desktop-xwin`）。 |
+| `$env:LOLDESKTOP_LINKER='<path>'` | 可选，显式指定 `lld-link.exe` 完整路径。 |
+
+示例：
+
+```powershell
+# 同时输出单文件 exe 与 zip 归档
+pwsh -NoProfile -File scripts/package-release.ps1 -Archive
+
+# 无 VC++ / xwin 时的自包含裁剪多文件回退打包
+$env:LOLDESKTOP_AOT = 'false'
+pwsh -NoProfile -File scripts/package-release.ps1
+
+# 使用便携式 xwin SDK + mise 的 lld-link 执行单文件 NativeAOT 打包
+$env:LOLDESKTOP_AOT = 'true'
+$env:LOLDESKTOP_XWIN_DIR = 'C:\path\to\xwin-sdk'
+pwsh -NoProfile -File scripts/package-release.ps1
+```
+
+---
+
+## 产品边界与隐私红线
+
+- **只使用官方只读接口**（LCU、Live Client Data、Riot Client、SGP、OP.GG、CommunityDragon），绝不读取游戏内存、绝不注入进程、绝不修改任何客户端文件。
+- **明确不做**：自动荣誉、自动接受好友/房间邀请、自动秒退、自动开局、自动写入符文页、常驻悬浮窗。
+- **本机对局录制默认关闭**：局号严格取自 `/lol-gameflow/v1/session`（不使用 `allgamedata.gameData`），`retentionDays == 0` 表示永久保留，且在系统时钟不可靠（`now <= 0`）时不执行清理。
+- **数据本地优先**：配置、备注、相遇记录与缓存全部保存在本机 SQLite WAL 数据库（按大区与 `ownerPuuid` 隔离作用域），不会上传任何个人对局数据至第三方服务。
+
+### 致谢与设计参考
+
+本项目的部分领域模型、交互理念与算法权重参考了以下优秀开源项目，特此致谢：
+
+- **`LOL-desktop-native`**：前代 Zig + Vue 3 实现，沉淀了核心领域不变量、界面信息架构与 Fixture 回归规范。
+- **`OpenCap`**：多工程分层布局、`.awaui` + `AwA.Arc` 工程实践与发布脚本规范。
+- **`rank-analysis`**：16 特征胜率走势模型（基于 9,216 局训练权重）、防抖转折点算法与国服版本公告数据源思路。
+- **`LeagueAkari`**：玩家标签导出格式与开黑/同行证据计算（`team-up-calc`）参考。
+- **`Seraphine`**：战绩查询与客户端伴侣交互体验参考。
+
+---
+
+## 许可证
+
+本项目采用 [GNU Affero General Public License v3.0 (AGPL-3.0-only)](LICENSE)。

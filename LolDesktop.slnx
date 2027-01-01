@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LolDesktop.Core/LolDesktop.Core.csproj" />
+    <Project Path="src/LolDesktop.Lcu/LolDesktop.Lcu.csproj" />
+    <Project Path="src/LolDesktop.Platform/LolDesktop.Platform.csproj" />
+    <Project Path="src/LolDesktop.Services/LolDesktop.Services.csproj" />
+    <Project Path="src/LolDesktop.App/LolDesktop.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LolDesktop.Tests/LolDesktop.Tests.csproj" />
+  </Folder>
+</Solution>
