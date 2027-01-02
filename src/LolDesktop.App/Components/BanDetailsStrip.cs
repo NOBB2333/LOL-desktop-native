@@ -82,7 +82,15 @@ public sealed partial class BanDetailsStrip : Component
             Class = isEnemy ? "lol-ban-side lol-ban-side-red" : "lol-ban-side lol-ban-side-blue",
             Children =
             [
-                new Text($"{title} · {list.Count}") { Class = isEnemy ? "lol-red text-xs" : "lol-blue text-xs" },
+                new Div
+                {
+                    Class = "lol-row-tight",
+                    Children =
+                    [
+                        new Div { Class = isEnemy ? "lol-team-dot lol-team-dot-red" : "lol-team-dot lol-team-dot-blue" },
+                        new Text($"{title} · {list.Count}") { Class = isEnemy ? "lol-red text-xs font-semibold" : "lol-blue text-xs font-semibold" }
+                    ]
+                },
                 content
             ]
         };

@@ -404,7 +404,7 @@ public sealed class FeatureSuiteV41ServicesTests
             Provider = "deepseek",
             BaseUrl = "https://api.deepseek.com",
             ApiKey = "sk-test",
-            Model = "deepseek-chat"
+            Model = "deepseek-flash"
         };
 
         AiCoachReport report = await sseClient.GenerateAsync(cfg, "sys", "brief", 880210, "p-self", deltas.Add, TestContext.Current.CancellationToken);

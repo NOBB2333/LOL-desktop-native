@@ -287,7 +287,7 @@ public sealed class ParityAndReferenceTests
     [Fact]
     public void Version4_CoreHelpers_NicknamesRoleSortRegionsAndEncounterPlaceholder()
     {
-        Assert.Equal("4.1.0", DomainConstants.AppVersion);
+        Assert.Equal("4.2.0", DomainConstants.AppVersion);
 
         Assert.Equal("已连接", FormatUtils.ConnectionStatusLabel(ConnectionStatus.Connected));
         Assert.Equal("连接中…", FormatUtils.ConnectionStatusLabel(ConnectionStatus.Connecting));

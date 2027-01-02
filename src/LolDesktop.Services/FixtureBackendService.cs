@@ -449,6 +449,14 @@ public sealed class FixtureBackendService : ILolBackend
             UpdatedAtUtc: DateTimeOffset.UtcNow.ToString("O")));
     }
 
+    public Task<LiveInGameSnapshot?> GetLiveInGameSnapshotAsync(CancellationToken ct = default)
+    {
+        _ = ct;
+        if (PreviewOptions.PhaseRoom)
+            return Task.FromResult<LiveInGameSnapshot?>(null);
+        return Task.FromResult<LiveInGameSnapshot?>(FixtureDataProvider.CreateLiveInGameSnapshot(PreviewOptions));
+    }
+
     public Task<IReadOnlyList<ChampionMasteryEntry>> GetChampionMasteriesAsync(string puuid, long summonerId = 0, int topN = 5, CancellationToken ct = default)
     {
         _ = summonerId;

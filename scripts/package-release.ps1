@@ -226,7 +226,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
             $detectedVersion = ''
         }
     }
-    $Version = if ([string]::IsNullOrWhiteSpace($detectedVersion)) { '4.1.0' } else { $detectedVersion }
+    $Version = if ([string]::IsNullOrWhiteSpace($detectedVersion)) { '4.2.0' } else { $detectedVersion }
 }
 
 $Version = $Version.Trim().TrimStart('v')

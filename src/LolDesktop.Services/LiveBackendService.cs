@@ -1277,7 +1277,7 @@ public sealed class LiveBackendService : ILolBackend
                     IReadOnlyList<ChampionMasteryEntry> masteries = [];
                     try
                     {
-                        masteries = await GetChampionMasteriesAsync(p.Puuid, topN: 5, ct: ct).ConfigureAwait(false);
+                        masteries = await GetChampionMasteriesAsync(p.Puuid, topN: 8, ct: ct).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) { throw; }
                     catch { }
@@ -2643,6 +2643,24 @@ public sealed class LiveBackendService : ILolBackend
         }
 
         return await _respawnClient.GetSelfRespawnStatusAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<LiveInGameSnapshot?> GetLiveInGameSnapshotAsync(CancellationToken ct = default)
+    {
+        ConnectionState conn;
+        lock (_stateGate) conn = _connection;
+        bool active = conn.Status == ConnectionStatus.Connected && (
+            string.Equals(conn.Phase, "InProgress", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(conn.Phase, "GameStart", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(conn.Phase, "Reconnect", StringComparison.OrdinalIgnoreCase));
+
+        if (!active)
+        {
+            _respawnClient.Reset();
+            return null;
+        }
+
+        return await _respawnClient.GetInGameSnapshotAsync(GetChampionIdByNameSnapshot(), null, ct).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<ChampionMasteryEntry>> GetChampionMasteriesAsync(string puuid, long summonerId = 0, int topN = 5, CancellationToken ct = default)
@@ -5869,7 +5887,26 @@ public sealed class LiveBackendService : ILolBackend
         MatchParticipant? p = m.Participants.FirstOrDefault(x => string.Equals(x.Puuid, puuid, StringComparison.OrdinalIgnoreCase));
         bool win = p?.Win ?? (m.Result == "胜利");
         int team = p?.Team ?? DomainConstants.TeamBlue;
-        int teamSize = m.Participants.Count(x => (x.Team ?? DomainConstants.TeamBlue) == team);
+        var teamMembers = m.Participants.Where(x => (x.Team ?? DomainConstants.TeamBlue) == team).ToList();
+        int teamSize = teamMembers.Count;
+        bool hasTeam = teamSize > 1;
+
+        int goldEarned = p?.GoldEarned ?? m.GoldEarned;
+        int cs = p?.Cs ?? m.Cs;
+        int vision = p?.VisionScore ?? 0;
+
+        int teamGold = hasTeam ? teamMembers.Sum(x => x.GoldEarned) : 0;
+        int teamCs = hasTeam ? teamMembers.Sum(x => x.Cs) : 0;
+        int teamVision = hasTeam ? teamMembers.Sum(x => x.VisionScore) : 0;
+        int teamTaken = hasTeam ? teamMembers.Sum(x => x.DamageTaken) : 0;
+        int teamKills = hasTeam ? teamMembers.Sum(x => x.Kills) : 0;
+
+        double? goldShare = hasTeam && teamGold > 0 ? goldEarned / (double)teamGold : null;
+        double? csShare = hasTeam && teamCs > 0 ? cs / (double)teamCs : null;
+        double? visionShare = hasTeam && teamVision > 0 ? vision / (double)teamVision : null;
+        int? teamDamageTaken = hasTeam && teamTaken > 0 ? teamTaken : null;
+        int? resolvedTeamKills = hasTeam && teamKills > 0 ? teamKills : m.TeamKills;
+
         _surrenderByGameId.TryGetValue(m.GameId, out var surrender);
         return new RecentMatch(
             m.GameId,
@@ -5888,13 +5925,17 @@ public sealed class LiveBackendService : ILolBackend
             p?.DamageDealt ?? m.DamageDealt,
             p?.DamageTaken ?? m.DamageTaken,
             p?.Heal ?? m.Heal,
-            p?.GoldEarned ?? m.GoldEarned,
-            p?.Cs ?? m.Cs,
+            goldEarned,
+            cs,
             p?.DamageShare ?? m.DamageShare,
             p?.KillParticipation ?? m.KillParticipation,
             p?.DamageTakenShare ?? m.DamageTakenShare,
-            TeamSize: teamSize > 1 ? teamSize : null,
-            TeamKills: m.TeamKills,
+            GoldShare: goldShare,
+            CsShare: csShare,
+            VisionScoreShare: visionShare,
+            TeamSize: hasTeam ? teamSize : null,
+            TeamKills: resolvedTeamKills,
+            TeamDamageTaken: teamDamageTaken,
             VisionScore: p?.VisionScore,
             Performance: m.Performance,
             Mvp: m.Mvp,
@@ -5914,7 +5955,7 @@ public sealed class LiveBackendService : ILolBackend
             })
             .OrderByDescending(u => u.Games)
             .ThenByDescending(u => u.WinRate)
-            .Take(5)
+            .Take(8)
             .ToList();
 
     private static ScoreBreakdown BuildSimpleScore(IReadOnlyList<RecentMatch> recent)

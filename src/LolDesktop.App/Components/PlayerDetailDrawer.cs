@@ -440,10 +440,11 @@ public sealed partial class PlayerDetailDrawer : Component
             });
         }
 
-        // 7. TopChampions Pool
+        // 7. TopChampions Pool (show all available up to 8 in drawer; PlayerCard stays strictly Top 3)
         if (p.TopChampions.Count > 0)
         {
-            var champPoolNodes = p.TopChampions.Take(8).Select((c, idx) => (Node)new Div
+            var shownChamps = p.TopChampions.Take(8).ToList();
+            var champPoolNodes = shownChamps.Select((c, idx) => (Node)new Div
             {
                 Key = $"pool-{idx}-{c.ChampionId}",
                 Class = "lol-row-tight lol-panel-muted py-1 px-2",
@@ -468,8 +469,49 @@ public sealed partial class PlayerDetailDrawer : Component
                 Class = "lol-col gap-1.5",
                 Children =
                 [
-                    new Text("常用英雄池") { Class = "lol-h3" },
+                    new Text($"常用英雄池（近期 {shownChamps.Count} 位）") { Class = "lol-h3" },
                     new Div { Class = "lol-row-wrap", Children = new NodeList(champPoolNodes) }
+                ]
+            });
+        }
+
+        // 7b. Champion Mastery (show all available up to 8 in drawer; PlayerCard stays strictly Top 3)
+        if (p.TopMasteries is { Count: > 0 } topMasteries)
+        {
+            var shownMasteries = topMasteries.Take(8).ToList();
+            var masteryNodes = shownMasteries.Select((m, idx) =>
+            {
+                string pts = m.ChampionPoints >= 10000
+                    ? $"{m.ChampionPoints / 10000.0:0.#}万分"
+                    : $"{m.ChampionPoints:N0}分";
+                return (Node)new Div
+                {
+                    Key = $"dr-ms-{idx}-{m.ChampionId}",
+                    Class = "lol-row-tight lol-panel-muted py-1 px-2",
+                    Style = "min-width:136px;",
+                    Children =
+                    [
+                        new AssetIcon { Key = $"dr-ms-ic-{idx}-{m.ChampionId}", Backend = Backend, Kind = "champion", AssetId = m.ChampionId, Label = m.ChampionName, Size = "md" },
+                        new Div
+                        {
+                            Class = "lol-col-tight min-w-0 lol-grow",
+                            Children =
+                            [
+                                new Text(m.ChampionName) { Class = "lol-caption font-semibold lol-truncate" },
+                                new Text($"{m.ChampionLevel}级 · {pts}") { Class = m.ChampionLevel >= 7 ? "lol-gold lol-mono text-xs" : "lol-caption lol-mono" }
+                            ]
+                        }
+                    ]
+                };
+            }).ToList();
+
+            body.Add(new Div
+            {
+                Class = "lol-col gap-1.5",
+                Children =
+                [
+                    new Text($"英雄成就熟练度（历史 {shownMasteries.Count} 位）") { Class = "lol-h3" },
+                    new Div { Class = "lol-row-wrap", Children = new NodeList(masteryNodes) }
                 ]
             });
         }
@@ -746,7 +788,17 @@ public sealed partial class PlayerDetailDrawer : Component
                                 Class = "lol-row",
                                 Children =
                                 [
-                                    new AssetIcon { Backend = Backend, Kind = "champion", AssetId = p.ChampionId, Label = p.ChampionName, Size = "lg" },
+                                    p.ChampionId > 0
+                                        ? new AssetIcon { Backend = Backend, Kind = "champion", AssetId = p.ChampionId, Label = p.ChampionName, Size = "lg" }
+                                        : new AssetIcon
+                                        {
+                                            Backend = Backend,
+                                            Kind = "profile",
+                                            AssetId = p.ProfileIconId > 0 ? p.ProfileIconId : DomainConstants.DefaultProfileIconId,
+                                            Label = p.GameName,
+                                            Size = "lg",
+                                            Round = true
+                                        },
                                     new Div
                                     {
                                         Class = "lol-col-tight",

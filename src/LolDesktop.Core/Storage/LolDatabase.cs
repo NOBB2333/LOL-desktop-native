@@ -669,6 +669,55 @@ public sealed class LolDatabase : IDisposable
         }
     }
 
+    public sealed record SnapshotKindStat(string BaseKind, long RowCount, long PayloadBytes);
+    public sealed record DatabaseStorageStats(long PageBytes, long FreeBytes, IReadOnlyList<SnapshotKindStat> Categories);
+
+    /// <summary>
+    /// Computes lightweight per-category SQLite payload sizes and page utilization for the About storage panel.
+    /// </summary>
+    public DatabaseStorageStats GetStorageStats()
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            long pageCount = ExecuteScalarInt64("PRAGMA page_count;");
+            long pageSize = ExecuteScalarInt64("PRAGMA page_size;");
+            long freeCount = ExecuteScalarInt64("PRAGMA freelist_count;");
+
+            var stats = new List<SnapshotKindStat>();
+            using (SqliteCommand cmd = _connection.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT
+                      CASE WHEN instr(kind, '/') > 0 THEN substr(kind, 1, instr(kind, '/') - 1) ELSE kind END AS base_kind,
+                      COUNT(*),
+                      COALESCE(SUM(length(CAST(value AS BLOB))), 0)
+                    FROM snapshots
+                    GROUP BY base_kind
+                    ORDER BY 3 DESC;
+                    """;
+                using SqliteDataReader reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    stats.Add(new SnapshotKindStat(
+                        reader.GetString(0),
+                        reader.GetInt64(1),
+                        reader.GetInt64(2)));
+                }
+            }
+
+            return new DatabaseStorageStats(pageCount * pageSize, freeCount * pageSize, stats);
+        }
+    }
+
+    private long ExecuteScalarInt64(string sql)
+    {
+        using SqliteCommand cmd = _connection.CreateCommand();
+        cmd.CommandText = sql;
+        object? result = cmd.ExecuteScalar();
+        return result is null || result is DBNull ? 0L : Convert.ToInt64(result);
+    }
+
     private static string EscapeLike(string value) =>
         value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
 

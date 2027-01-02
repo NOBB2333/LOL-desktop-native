@@ -24,7 +24,7 @@ public enum AccountPresence
 
 public static class DomainConstants
 {
-    public const string AppVersion = "4.1.0";
+    public const string AppVersion = "4.2.0";
     public const string AppName = "桌上英雄联盟";
     public const string AppId = "com.nobb2333.lol-desktop-awaui";
     public const string DataDirName = "lol-desktop-awaui";
@@ -1034,6 +1034,68 @@ public sealed record FailedRequestEntry(
     int StatusCode,
     string Summary,
     long TimestampMs);
+
+public sealed record LiveInGamePlayer(
+    string RiotId,
+    string Team,
+    string ChampionName,
+    int ChampionId,
+    string Position,
+    int Level,
+    int Kills,
+    int Deaths,
+    int Assists,
+    int Cs,
+    double WardScore,
+    bool IsDead,
+    double RespawnRemaining,
+    int EquippedItemGold,
+    IReadOnlyList<int> ItemIds,
+    bool IsSelf = false);
+
+public sealed record LiveInGameEvent(
+    string EventName,
+    double EventTimeSeconds,
+    string KillerName,
+    string VictimName,
+    string Summary,
+    int Team);
+
+public sealed record LiveInGamePoint(
+    double GameTimeSeconds,
+    int ItemGoldDiff,
+    int KillDiff,
+    int TowerDiff,
+    int DragonDiff,
+    int BaronDiff,
+    double BlueWinProb);
+
+public sealed record LiveInGameSnapshot(
+    double GameTimeSeconds,
+    int BlueKills,
+    int RedKills,
+    int BlueTowers,
+    int RedTowers,
+    int BlueDragons,
+    int RedDragons,
+    int BlueBarons,
+    int RedBarons,
+    int BlueHeralds,
+    int RedHeralds,
+    int BlueItemGold,
+    int RedItemGold,
+    double? SelfCurrentGold,
+    string? SelfRiotId,
+    IReadOnlyList<LiveInGamePlayer> Players,
+    IReadOnlyList<LiveInGameEvent> RecentEvents,
+    IReadOnlyList<LiveInGamePoint> Curve,
+    string Source,
+    int BlueInhibs = 0,
+    int RedInhibs = 0,
+    int BlueGrubs = 0,
+    int RedGrubs = 0,
+    int BlueElders = 0,
+    int RedElders = 0);
 
 public sealed record MatchFilterOptions(
     string ResultFilter = "all",

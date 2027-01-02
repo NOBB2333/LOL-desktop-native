@@ -1,5 +1,6 @@
 using LolDesktop.Core.Domain;
 using LolDesktop.Core.Logic;
+using LolDesktop.Core.Logic.Analytics;
 using LolDesktop.Core.Logic.Champions;
 using LolDesktop.Core.Logic.Live;
 using LolDesktop.Core.Logic.Matches;
@@ -732,6 +733,101 @@ public static class FixtureDataProvider
             IsGsmEnriched: true);
     }
 
+    public static LiveInGameSnapshot CreateLiveInGameSnapshot(FixturePreviewOptions? opts = null)
+    {
+        _ = opts;
+        IReadOnlyList<LiveInGamePlayer> players =
+        [
+            new("松间照#0721", "ORDER", "暗裔剑魔", 266, "TOP", 12, 3, 1, 2, 148, 12, false, 0, 6650, [6692, 3071, 3047, 1055, 3340]),
+            new("野区巡视员#JG", "ORDER", "盲僧", 64, "JUNGLE", 11, 4, 2, 5, 118, 22, false, 0, 6300, [6692, 3133, 3047, 3067, 3364]),
+            new("第七码头#MID", "ORDER", "九尾妖狐", 103, "MIDDLE", 13, 5, 1, 4, 162, 15, false, 0, 7450, [6655, 4645, 3020, 1056, 3363], IsSelf: true),
+            new("今晚不空大#AD", "ORDER", "暴走萝莉", 222, "BOTTOM", 11, 2, 2, 4, 154, 11, false, 0, 6400, [3031, 3085, 3006, 1055, 3363]),
+            new("留灯给你#SUP", "ORDER", "魂锁典狱长", 412, "UTILITY", 9, 0, 2, 9, 26, 41, false, 0, 3650, [3869, 3190, 3117, 1028, 3364]),
+
+            new("一剑霜寒#TOP", "CHAOS", "青钢影", 164, "TOP", 11, 2, 3, 1, 136, 10, false, 0, 5850, [3078, 3074, 3047, 3340]),
+            new("河道观察者#233", "CHAOS", "狂野女猎手", 76, "JUNGLE", 10, 3, 3, 3, 110, 19, true, 16.4, 5400, [6653, 3020, 3108, 3364]),
+            new("狐狸收藏家#MID", "CHAOS", "诡术妖姬", 7, "MIDDLE", 12, 2, 4, 2, 144, 12, false, 0, 5950, [6655, 3020, 3916, 1052, 3364]),
+            new("四件套启动#ADC", "CHAOS", "虚空之女", 145, "BOTTOM", 10, 1, 2, 3, 142, 9, false, 0, 5550, [3095, 3006, 3124, 3363]),
+            new("灯笼点一下#SUP", "CHAOS", "深海泰坦", 111, "UTILITY", 8, 0, 2, 5, 22, 36, false, 0, 3250, [3869, 3190, 3047, 3364])
+        ];
+
+        int blueKills = players.Where(p => p.Team == "ORDER").Sum(p => p.Kills);
+        int redKills = players.Where(p => p.Team == "CHAOS").Sum(p => p.Kills);
+        int blueGold = players.Where(p => p.Team == "ORDER").Sum(p => p.EquippedItemGold);
+        int redGold = players.Where(p => p.Team == "CHAOS").Sum(p => p.EquippedItemGold);
+
+        // Deterministic minute-by-minute curve driven by the real 16-feature logistic model.
+        (double Sec, int ItemGoldDiff, int XpDiff, int CsDiff, int KillDiff, int TowerDiff, int DragonDiff, int BaronDiff, int HeraldDiff, int GrubDiff)[] samples =
+        [
+            (60, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            (180, -150, -120, -4, 0, 0, 0, 0, 0, 0),
+            (300, 350, 280, 6, 1, 0, 0, 0, 0, 0),
+            (420, -450, -240, 2, 0, 0, -1, 0, 0, 1),
+            (540, 400, 520, 10, 1, 0, -1, 0, 0, 3),
+            (660, 950, 980, 16, 2, 1, 0, 0, 0, 3),
+            (780, 1400, 1250, 22, 3, 1, 0, 0, 0, 3),
+            (840, 1100, 960, 18, 2, 1, 0, 0, 0, 3),
+            (960, 2250, 1980, 32, 4, 2, 1, 0, 1, 3),
+            (1040, 3150, 2650, 42, 5, 2, 1, 0, 1, 3),
+            (1100, blueGold - redGold, 3200, 54, blueKills - redKills, 2, 1, 0, 1, 3)
+        ];
+
+        var curve = new List<LiveInGamePoint>(samples.Length);
+        Span<double> f = stackalloc double[WinProbEngine.FeatureCount];
+        foreach (var s in samples)
+        {
+            f.Clear();
+            f[0] = s.ItemGoldDiff / 1000.0;
+            f[1] = s.XpDiff / 1000.0;
+            f[2] = s.CsDiff / 10.0;
+            f[3] = s.KillDiff;
+            f[4] = s.TowerDiff;
+            f[7] = s.DragonDiff;
+            f[9] = s.BaronDiff;
+            f[10] = s.HeraldDiff;
+            f[11] = s.GrubDiff;
+            double p = Math.Round(WinProbEngine.PredictBlueWinProb(Math.Max(1, (int)(s.Sec / 60.0)), f), 4);
+            curve.Add(new LiveInGamePoint(s.Sec, s.ItemGoldDiff, s.KillDiff, s.TowerDiff, s.DragonDiff, s.BaronDiff, p));
+        }
+
+        IReadOnlyList<LiveInGameEvent> events =
+        [
+            new("ChampionKill", 1084, "第七码头#MID", "河道观察者#233", "第七码头 击杀 河道观察者", 100),
+            new("DragonKill", 1032, "野区巡视员#JG", "Air", "蓝方拿下云端亚龙", 100),
+            new("TurretKilled", 948, "松间照#0721", "Turret_T2_L_03_A", "蓝方推掉防御塔", 100),
+            new("ChampionKill", 915, "今晚不空大#AD", "四件套启动#ADC", "今晚不空大 击杀 四件套启动", 100),
+            new("HeraldKill", 826, "野区巡视员#JG", "", "蓝方拿下峡谷先锋", 100),
+            new("TurretKilled", 648, "野区巡视员#JG", "Turret_T2_M_03_A", "蓝方推掉防御塔", 100),
+            new("DragonKill", 412, "河道观察者#233", "Fire", "红方拿下炼狱亚龙", 200),
+            new("FirstBlood", 274, "第七码头#MID", "狐狸收藏家#MID", "第七码头 拿下第一滴血", 100)
+        ];
+
+        return new LiveInGameSnapshot(
+            GameTimeSeconds: 1100,
+            BlueKills: blueKills,
+            RedKills: redKills,
+            BlueTowers: 3,
+            RedTowers: 1,
+            BlueDragons: 2,
+            RedDragons: 1,
+            BlueBarons: 0,
+            RedBarons: 0,
+            BlueHeralds: 1,
+            RedHeralds: 0,
+            BlueItemGold: blueGold,
+            RedItemGold: redGold,
+            SelfCurrentGold: 1480,
+            SelfRiotId: "第七码头#MID",
+            Players: players,
+            RecentEvents: events,
+            Curve: curve,
+            Source: "fixture",
+            BlueInhibs: 0,
+            RedInhibs: 0,
+            BlueGrubs: 3,
+            RedGrubs: 0);
+    }
+
     private static PlayerProfile BuildFixturePlayer(
         string puuid,
         (string Name, string Tag, string Pos, int ChampId, string Champ, string Tier, string Div, int Lp, int W, int L) info,
@@ -1167,7 +1263,7 @@ public static class FixtureDataProvider
         gameId,
         "fixture-ally-2",
         "deepseek",
-        "deepseek-chat",
+        "deepseek-flash",
         """
         ## 本局总评
         本局你使用九尾妖狐在中路保持了稳定的伤害占比与游走节奏，中期围绕小龙团战的技能衔接尤为关键。补刀与真眼投入仍有小幅提升空间。

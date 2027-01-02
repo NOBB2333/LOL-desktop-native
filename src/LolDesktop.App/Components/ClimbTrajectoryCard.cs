@@ -179,11 +179,18 @@ public sealed partial class ClimbTrajectoryCard : Component
 
     private readonly State<bool> _loading = new(true);
     private readonly State<ClimbTrajectoryReport?> _report = new((ClimbTrajectoryReport?)null);
+    private readonly State<string> _rightTab = new("calendar");
     private string _loadedKey = "";
     private bool _mounted;
 
     private static readonly string[] DayLabels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+    private static readonly string[] CalDayHeaders = ["一", "二", "三", "四", "五", "六", "日"];
     private static readonly string[] HourLabels = ["00-03", "03-06", "06-09", "09-12", "12-15", "15-18", "18-21", "21-24"];
+    private static readonly List<SegmentedOption> RightTabOptions =
+    [
+        new("calendar", "每日战绩"),
+        new("heatmap", "时段热力")
+    ];
 
     private string CurrentKey() => Puuid ?? "__self__";
 
@@ -215,7 +222,7 @@ public sealed partial class ClimbTrajectoryCard : Component
             ClimbTrajectoryReport? report = null;
             try
             {
-                report = await backend.GetClimbTrajectoryAsync(puuid, 30).ConfigureAwait(false);
+                report = await backend.GetClimbTrajectoryAsync(puuid, 50).ConfigureAwait(false);
             }
             catch { }
             finally
@@ -356,6 +363,232 @@ public sealed partial class ClimbTrajectoryCard : Component
         };
     }
 
+    private Node BuildRightHeader(string rightTab)
+    {
+        Node legend = rightTab == "calendar"
+            ? new Div
+            {
+                Class = "lol-row-tight",
+                Children =
+                [
+                    new Div { Class = "lol-heatmap-legend-dot lol-heatmap-high" },
+                    new Text("胜多") { Class = "lol-caption" },
+                    new Div { Class = "lol-heatmap-legend-dot lol-heatmap-mid" },
+                    new Text("持平") { Class = "lol-caption" },
+                    new Div { Class = "lol-heatmap-legend-dot lol-heatmap-low" },
+                    new Text("负多") { Class = "lol-caption" }
+                ]
+            }
+            : new Div
+            {
+                Class = "lol-row-tight",
+                Children =
+                [
+                    new Div { Class = "lol-heatmap-legend-dot lol-heatmap-high" },
+                    new Text("≥60%") { Class = "lol-caption lol-mono" },
+                    new Div { Class = "lol-heatmap-legend-dot lol-heatmap-mid" },
+                    new Text("45–59%") { Class = "lol-caption lol-mono" },
+                    new Div { Class = "lol-heatmap-legend-dot lol-heatmap-low" },
+                    new Text("<45%") { Class = "lol-caption lol-mono" }
+                ]
+            };
+
+        return new Div
+        {
+            Class = "lol-row-between flex-wrap gap-2",
+            Children =
+            [
+                new Div
+                {
+                    Class = "lol-row-tight",
+                    Children =
+                    [
+                        new Icon(rightTab == "calendar" ? ArcIcons.Calendar : ArcIcons.Clock3) { Size = "14px", Class = "lol-accent shrink-0" },
+                        new Text(rightTab == "calendar" ? "每日胜负日历（胜/负）" : "24h × 7d 时段胜率热力图") { Class = "lol-h3" }
+                    ]
+                },
+                new Div
+                {
+                    Class = "lol-row-wrap gap-2",
+                    Children =
+                    [
+                        legend,
+                        new SegmentedControl
+                        {
+                            Size = ControlSize.Small,
+                            Options = RightTabOptions,
+                            Value = rightTab,
+                            ValueChanged = v => _rightTab.Value = v
+                        }
+                    ]
+                }
+            ]
+        };
+    }
+
+    private Node BuildDailyCalendarPanel(ClimbTrajectoryReport report)
+    {
+        var byDate = new Dictionary<DateOnly, (int W, int L)>();
+        foreach (ClimbTrendPoint pt in report.Points)
+        {
+            if (pt.TimestampMs <= 0) continue;
+            DateOnly day = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(pt.TimestampMs).ToLocalTime().Date);
+            byDate.TryGetValue(day, out var cur);
+            byDate[day] = pt.Win ? (cur.W + 1, cur.L) : (cur.W, cur.L + 1);
+        }
+
+        if (byDate.Count == 0)
+        {
+            return new Div
+            {
+                Class = "lol-climb-pane",
+                Children =
+                [
+                    BuildRightHeader("calendar"),
+                    new Div
+                    {
+                        Class = "lol-climb-empty",
+                        Children = [new Text("暂无带时间戳的对局记录可绘制日历。") { Class = "lol-caption" }]
+                    }
+                ]
+            };
+        }
+
+        DateOnly minDay = byDate.Keys.Min();
+        DateOnly maxDay = byDate.Keys.Max();
+        DateOnly today = DateOnly.FromDateTime(DateTime.Now);
+        DateOnly endAnchor = maxDay > today ? maxDay : today;
+        // Align to Monday..Sunday weeks; show at least 5 weeks (~1+ month) and cap at 10 weeks (~2.5 months)
+        int endDow = ((int)endAnchor.DayOfWeek + 6) % 7;
+        DateOnly endSunday = endAnchor.AddDays(6 - endDow);
+        int minDow = ((int)minDay.DayOfWeek + 6) % 7;
+        DateOnly startMonday = minDay.AddDays(-minDow);
+        DateOnly minAllowedStart = endSunday.AddDays(-(10 * 7 - 1));
+        DateOnly defaultStart = endSunday.AddDays(-(5 * 7 - 1));
+        if (startMonday > defaultStart) startMonday = defaultStart;
+        if (startMonday < minAllowedStart) startMonday = minAllowedStart;
+
+        int totalDays = endSunday.DayNumber - startMonday.DayNumber + 1;
+        int weeks = Math.Max(1, totalDays / 7);
+
+        var headerRow = new List<Node>(7);
+        for (int c = 0; c < 7; c++)
+        {
+            headerRow.Add(new Div
+            {
+                Key = $"cal-h-{c}",
+                Class = "lol-cal-head-cell",
+                Children = [new Text(CalDayHeaders[c])]
+            });
+        }
+
+        var rows = new List<Node>(weeks + 1)
+        {
+            new Div { Key = "cal-head", Class = "lol-cal-row", Children = new NodeList(headerRow) }
+        };
+
+        int activeDays = 0;
+        int totalW = 0;
+        int totalL = 0;
+        int sweepWins = 0;
+        DateOnly? bestDay = null;
+        int bestW = -1;
+        int bestL = int.MaxValue;
+
+        for (int w = 0; w < weeks; w++)
+        {
+            var weekCells = new List<Node>(7);
+            for (int d = 0; d < 7; d++)
+            {
+                DateOnly day = startMonday.AddDays(w * 7 + d);
+                bool hasGames = byDate.TryGetValue(day, out var rec) && (rec.W + rec.L) > 0;
+                bool isFirstLabel = day.Day == 1 || (w == 0 && d == 0);
+                string dateLabel = isFirstLabel ? $"{day.Month}/{day.Day}" : day.Day.ToString(CultureInfo.InvariantCulture);
+
+                string cellCls;
+                string valueText;
+                if (!hasGames)
+                {
+                    cellCls = day > endAnchor ? "lol-cal-cell lol-cal-future" : "lol-cal-cell lol-cal-empty";
+                    valueText = "·";
+                }
+                else
+                {
+                    activeDays++;
+                    totalW += rec.W;
+                    totalL += rec.L;
+                    if (rec.L == 0 && rec.W > 0) sweepWins++;
+                    if (rec.W > bestW || (rec.W == bestW && rec.L < bestL))
+                    {
+                        bestW = rec.W;
+                        bestL = rec.L;
+                        bestDay = day;
+                    }
+                    valueText = $"{rec.W}/{rec.L}";
+                    cellCls = rec.W > rec.L
+                        ? "lol-cal-cell lol-cal-win"
+                        : rec.L > rec.W
+                            ? "lol-cal-cell lol-cal-loss"
+                            : "lol-cal-cell lol-cal-even";
+                }
+
+                weekCells.Add(new Div
+                {
+                    Key = $"cal-{day:yyyyMMdd}",
+                    Class = cellCls,
+                    Children =
+                    [
+                        new Text(dateLabel) { Class = "lol-cal-date lol-mono" },
+                        new Text(valueText) { Class = "lol-cal-wl lol-mono" }
+                    ]
+                });
+            }
+            rows.Add(new Div { Key = $"cal-w-{w}", Class = "lol-cal-row", Children = new NodeList(weekCells) });
+        }
+
+        int totalGames = totalW + totalL;
+        string wrText = totalGames > 0 ? $"{Math.Round(totalW * 100.0 / totalGames):0}%" : "—";
+        var summaryTags = new List<Node>
+        {
+            new Div { Key = "cal-sum-days", Class = "lol-tag", Children = [new Text($"出战 {activeDays} 天") { Class = "lol-mono" }] },
+            new Div
+            {
+                Key = "cal-sum-wl",
+                Class = totalW >= totalL ? "lol-tag lol-tag-positive" : "lol-tag lol-tag-negative",
+                Children = [new Text($"总计 {totalW}/{totalL} ({wrText})") { Class = "lol-mono" }]
+            },
+            new Div { Key = "cal-sum-sweep", Class = "lol-tag lol-tag-info", Children = [new Text($"全胜日 {sweepWins} 天") { Class = "lol-mono" }] }
+        };
+        if (bestDay is { } bd && bestW > 0)
+        {
+            summaryTags.Add(new Div
+            {
+                Key = "cal-sum-best",
+                Class = "lol-tag lol-tag-positive",
+                Children = [new Text($"最佳 {bd.Month}/{bd.Day} ({bestW}/{bestL})") { Class = "lol-mono" }]
+            });
+        }
+
+        return new Div
+        {
+            Class = "lol-climb-pane",
+            Children =
+            [
+                BuildRightHeader("calendar"),
+                new Div
+                {
+                    Class = "lol-cal-grid",
+                    Children = new NodeList(rows)
+                },
+                new Div
+                {
+                    Class = "lol-row-wrap",
+                    Children = new NodeList(summaryTags)
+                }
+            ]
+        };
+    }
+
     private Node BuildHeatmapPanel(ClimbTrajectoryReport report)
     {
         var map = new Dictionary<(int Dow, int Bucket), HeatmapCell>(56);
@@ -442,35 +675,7 @@ public sealed partial class ClimbTrajectoryCard : Component
             Class = "lol-climb-pane",
             Children =
             [
-                new Div
-                {
-                    Class = "lol-row-between flex-wrap gap-2",
-                    Children =
-                    [
-                        new Div
-                        {
-                            Class = "lol-row-tight",
-                            Children =
-                            [
-                                new Icon(ArcIcons.Clock3) { Size = "14px", Class = "lol-accent shrink-0" },
-                                new Text("24h × 7d 时段胜率热力图") { Class = "lol-h3" }
-                            ]
-                        },
-                        new Div
-                        {
-                            Class = "lol-row-tight",
-                            Children =
-                            [
-                                new Div { Class = "lol-heatmap-legend-dot lol-heatmap-high" },
-                                new Text("≥60%") { Class = "lol-caption lol-mono" },
-                                new Div { Class = "lol-heatmap-legend-dot lol-heatmap-mid" },
-                                new Text("45–59%") { Class = "lol-caption lol-mono" },
-                                new Div { Class = "lol-heatmap-legend-dot lol-heatmap-low" },
-                                new Text("<45%") { Class = "lol-caption lol-mono" }
-                            ]
-                        }
-                    ]
-                },
+                BuildRightHeader("heatmap"),
                 new Div
                 {
                     Class = "lol-heatmap-grid",
@@ -487,6 +692,8 @@ public sealed partial class ClimbTrajectoryCard : Component
     {
         ClimbTrajectoryReport? report = _report.Value;
         bool loading = _loading.Value;
+        string rightTab = _rightTab.Value;
+        string sampleLabel = report is { Points.Count: > 0 } ? $"近 {report.Points.Count} 局" : "近 50 局";
 
         var children = new List<Node>
         {
@@ -504,7 +711,7 @@ public sealed partial class ClimbTrajectoryCard : Component
                             new Div
                             {
                                 Class = "lol-tag",
-                                Children = [new Text("近 30 局") { Class = "lol-mono" }]
+                                Children = [new Text(sampleLabel) { Class = "lol-mono" }]
                             }
                         ]
                     },
@@ -529,7 +736,7 @@ public sealed partial class ClimbTrajectoryCard : Component
                 Children =
                 [
                     BuildTrendPanel(report),
-                    BuildHeatmapPanel(report)
+                    rightTab == "calendar" ? BuildDailyCalendarPanel(report) : BuildHeatmapPanel(report)
                 ]
             });
 

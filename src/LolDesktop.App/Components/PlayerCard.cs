@@ -96,12 +96,18 @@ public sealed partial class PlayerCard : Component
         string? cardStyle = null;
         var children = new List<Node>();
 
-        // Visible premade header badge & colored left accent border
+        // Visible premade header badge & floating rounded-cap accent bar (zero tapered border-left wedge)
         if (PremadeToneIndex is { } ti && ti >= 0)
         {
             var palette = IsDark ? PlayerTagEngine.PremadeColorsDark : PlayerTagEngine.PremadeColorsLight;
             var (bg, fg) = palette[ti % palette.Length];
-            cardStyle = $"border-left:3px solid {bg};";
+            cardStyle = "position:relative;";
+            children.Add(new Div
+            {
+                Key = $"pm-bar-{p.EffectiveRosterKey}",
+                Class = "lol-side-pill",
+                Style = $"top:12px;bottom:12px;background:{bg};"
+            });
             string letter = PremadeGroups.LetterForIndex(ti);
             string premadeLabel = p.OfficialTeamParticipantId is > 0
                 ? (p.PremadeWith.Count > 0 ? $"官方组排 · {p.PremadeWith.Count + 1}人" : "官方组排")
@@ -151,7 +157,17 @@ public sealed partial class PlayerCard : Component
                     Class = "lol-col-tight shrink-0 items-center",
                     Children =
                     [
-                        new AssetIcon { Backend = Backend, Kind = "champion", AssetId = p.ChampionId, Label = p.ChampionName, Size = "lg" },
+                        p.ChampionId > 0
+                            ? new AssetIcon { Backend = Backend, Kind = "champion", AssetId = p.ChampionId, Label = p.ChampionName, Size = "lg" }
+                            : new AssetIcon
+                            {
+                                Backend = Backend,
+                                Kind = "profile",
+                                AssetId = p.ProfileIconId > 0 ? p.ProfileIconId : DomainConstants.DefaultProfileIconId,
+                                Label = p.GameName,
+                                Size = "lg",
+                                Round = true
+                            },
                         spellIcons.Count > 0
                             ? new Div { Class = "lol-row-tight", Children = new NodeList(spellIcons) }
                             : new Div()
@@ -242,7 +258,7 @@ public sealed partial class PlayerCard : Component
             Class = "lol-row-between lol-panel-muted py-1 px-2",
             Children =
             [
-                new Div { Class = "lol-col-tight", Children = [new Text("近战") { Class = "lol-caption" }, new Text($"{facts.Wins}W {facts.Losses}L") { Class = "lol-caption lol-mono font-bold" }] },
+                new Div { Class = "lol-col-tight", Children = [new Text(facts.FinishedCount > 0 ? $"近{facts.FinishedCount}场" : "战绩") { Class = "lol-caption" }, new Text($"{facts.Wins}W {facts.Losses}L") { Class = "lol-caption lol-mono font-bold" }] },
                 new Div { Class = "lol-col-tight", Children = [new Text("胜率") { Class = "lol-caption" }, new Text($"{facts.WinRate * 100:0}%") { Class = "lol-caption lol-mono font-bold" }] },
                 new Div { Class = "lol-col-tight", Children = [new Text("KDA") { Class = "lol-caption" }, new Text($"{facts.AverageKda:F1}") { Class = "lol-caption lol-mono font-bold" }] }
             ]
@@ -265,36 +281,43 @@ public sealed partial class PlayerCard : Component
             });
         }
 
-        // TopChampions mini icon strip
+        // TopChampions mini icon strip (strictly Top 3 on a single row; drawer shows Top 5)
         if (p.TopChampions.Count > 0)
         {
-            var champNodes = p.TopChampions.Take(4).Select((c, idx) => (Node)new Div
+            var champNodes = p.TopChampions.Take(3).Select((c, idx) => (Node)new Div
             {
                 Key = $"tc-{p.EffectiveRosterKey}-{idx}-{c.ChampionId}",
-                Class = "lol-row-tight",
-                Style = "padding:1px 4px 1px 2px;border-radius:5px;background:var(--lol-surface-1);border:1px solid var(--lol-border-subtle);",
+                Class = "lol-row-tight shrink-0",
+                Style = "padding:1px 5px 1px 2px;border-radius:5px;background:var(--lol-surface-1);border:1px solid var(--lol-border-subtle);",
                 Children =
                 [
                     new AssetIcon { Key = $"tc-ic-{p.EffectiveRosterKey}-{idx}-{c.ChampionId}", Backend = Backend, Kind = "champion", AssetId = c.ChampionId, Label = c.ChampionName, Size = "sm" },
-                    new Text($"{c.WinRate * 100:0}%") { Class = c.WinRate >= 0.5 ? "lol-win lol-mono text-xs" : "lol-red lol-mono text-xs" }
+                    new Text($"{c.WinRate * 100:0}%") { Class = c.WinRate >= 0.5 ? "lol-win lol-mono text-xs lol-nowrap" : "lol-red lol-mono text-xs lol-nowrap" }
                 ]
             }).ToList();
-            children.Add(new Div { Class = "lol-row-wrap", Style = "gap:4px;", Children = new NodeList(champNodes) });
+            children.Add(new Div { Class = "lol-row-tight", Style = "gap:4px;flex-wrap:nowrap;overflow:hidden;", Children = new NodeList(champNodes) });
         }
 
-        // Top-5 Champion Mastery compact strip
+        // Top-3 Champion Mastery (成就等级) compact strip; drawer shows Top 5 with full points
         if (p.TopMasteries is { Count: > 0 } masteries)
         {
-            var masteryNodes = masteries.Take(5).Select((m, idx) => (Node)new Div
+            var masteryNodes = new List<Node>(4)
             {
-                Key = $"ms-{p.EffectiveRosterKey}-{idx}-{m.ChampionId}",
-                Class = "lol-mastery-chip",
-                Children =
-                [
-                    new AssetIcon { Key = $"ms-ic-{p.EffectiveRosterKey}-{idx}-{m.ChampionId}", Backend = Backend, Kind = "champion", AssetId = m.ChampionId, Label = m.ChampionName, Size = "2xs" },
-                    new Text($"M{m.ChampionLevel}") { Class = m.ChampionLevel >= 7 ? "lol-mastery-lvl lol-mastery-lvl-high lol-mono" : "lol-mastery-lvl lol-mono" }
-                ]
-            }).ToList();
+                new Text("成就") { Key = $"ms-lbl-{p.EffectiveRosterKey}", Class = "lol-caption lol-nowrap shrink-0", Style = "font-size:10px;" }
+            };
+            foreach (var (m, idx) in masteries.Take(3).Select((item, i) => (item, i)))
+            {
+                masteryNodes.Add(new Div
+                {
+                    Key = $"ms-{p.EffectiveRosterKey}-{idx}-{m.ChampionId}",
+                    Class = "lol-mastery-chip",
+                    Children =
+                    [
+                        new AssetIcon { Key = $"ms-ic-{p.EffectiveRosterKey}-{idx}-{m.ChampionId}", Backend = Backend, Kind = "champion", AssetId = m.ChampionId, Label = m.ChampionName, Size = "2xs" },
+                        new Text($"{m.ChampionLevel}级") { Class = m.ChampionLevel >= 7 ? "lol-mastery-lvl lol-mastery-lvl-high lol-mono" : "lol-mastery-lvl lol-mono" }
+                    ]
+                });
+            }
             children.Add(new Div { Class = "lol-mastery-strip", Children = new NodeList(masteryNodes) });
         }
 

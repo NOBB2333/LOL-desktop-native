@@ -54,6 +54,7 @@ public interface ILolBackend : IDisposable
     Task<IReadOnlyList<RecentCoplayerEntry>> GetRecentCoplayersAsync(string puuid, int limitGames = 20, CancellationToken ct = default);
     Task<JungleAggregateReport?> GetJungleAggregateAsync(string puuid, int championId = 0, CancellationToken ct = default);
     Task<LiveRespawnStatus?> GetSelfRespawnStatusAsync(CancellationToken ct = default);
+    Task<LiveInGameSnapshot?> GetLiveInGameSnapshotAsync(CancellationToken ct = default);
     Task<IReadOnlyList<ChampionMasteryEntry>> GetChampionMasteriesAsync(string puuid, long summonerId = 0, int topN = 5, CancellationToken ct = default);
     Task<ChampionAbilities?> GetChampionAbilitiesAsync(int championId, CancellationToken ct = default);
     Task<ChampionAbilityValues?> GetChampionAbilityValuesAsync(int championId, string alias, CancellationToken ct = default);

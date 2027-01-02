@@ -485,7 +485,7 @@ public sealed class AiCoachClient : IDisposable
             "openai" => "gpt-4o-mini",
             "gemini" => "gemini-2.5-flash",
             "ollama" => "qwen2.5:7b",
-            _ => "deepseek-chat"
+            _ => "deepseek-flash"
         };
     }
 

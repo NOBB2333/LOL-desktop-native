@@ -69,6 +69,10 @@
                 {
                     AppPage targetPage = entry.Page;
                     <div @key="@($"nav-item-{targetPage}")" class="@NavClass(page == targetPage, compact)" @onclick="@(() => State.ActivePage.Value = targetPage)">
+                        @if (page == targetPage && !compact)
+                        {
+                            <div class="lol-nav-pill-bar"></div>
+                        }
                         <Icon Document="@entry.Icon" Size="17px" Class="shrink-0" />
                         @if (!compact)
                         {
@@ -92,6 +96,10 @@
 
         <div class="lol-rail-footer">
             <div class="@NavClass(page == AppPage.Settings, compact)" @onclick="@(() => State.ActivePage.Value = AppPage.Settings)">
+                @if (page == AppPage.Settings && !compact)
+                {
+                    <div class="lol-nav-pill-bar"></div>
+                }
                 <Icon Document="@ArcIcons.Settings" Size="17px" Class="shrink-0" />
                 @if (!compact) { <text class="lol-grow">设置</text> }
             </div>
@@ -111,7 +119,7 @@
             }
 
             <!-- Theme row: the icon-only ThemeSwitcher sits in a slot mirroring a nav item's icon column
-                 (expanded: 3px border + 11px pad + half of 17px icon, center 22.5px; compact: centered in
+                 (expanded: 1px border + 13px pad + half of 17px icon, center 22.5px; compact: centered in
                  the same 44px column), so its icon shares one vertical axis with the Settings icon. -->
             <div class="@(compact ? "lol-rail-utils lol-rail-utils-compact" : "lol-rail-utils")">
                 <div class="lol-rail-theme-slot">

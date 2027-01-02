@@ -24,7 +24,7 @@
         {
             string navId = nav.Id;
             string navSub = nav.DynamicSubtitle?.Invoke() ?? nav.Subtitle;
-            <div @key="@($"set-nav-{navId}")" class="@NavCls(tab == navId)" @onclick="@(() => _tab.Value = navId)">
+            <div @key="@($"set-nav-{navId}")" class="@NavCls(tab == navId)" @onclick="@(() => SelectTab(navId))">
                 <text class="lol-h3">@nav.Title</text>
                 <text class="lol-caption">@navSub</text>
             </div>
@@ -263,10 +263,11 @@
                                 <text class="lol-caption lol-nowrap shrink-0 w-20">Model</text>
                                 <Input Value="@_aiModel.Value"
                                        ValueChanged="@(v => _aiModel.Value = v)"
-                                       Placeholder="deepseek-chat"
+                                       Placeholder="deepseek-flash"
                                        Size="ControlSize.Small"
                                        Class="lol-grow" />
                             </div>
+                            <text class="lol-caption pl-24">DeepSeek 已下线 deepseek-chat，默认使用 deepseek-flash（也可填 deepseek-v4-pro）。保存后在「战绩 → 展开任意对局 → AI 教练」页签即可流式生成复盘。</text>
                             <div class="lol-row-between gap-4">
                                 <text class="lol-caption lol-nowrap shrink-0 w-20">API Key</text>
                                 <PasswordField Value="@_aiApiKey.Value"
@@ -351,12 +352,102 @@
                 {
                     <div class="lol-set-section">
                         <text class="lol-h1">关于与更新</text>
-                        <text class="lol-caption">桌上英雄联盟 · AwAUI 原生重构版（.NET 11 / C# 15 / AwAUI 0.3.32 + AwA.Arc 0.3.11）。仅使用官方只读本地接口，不读内存、不注入、不修改客户端文件。</text>
+                        <text class="lol-caption">桌上英雄联盟 · AwAUI 原生重构版（.NET 11 / C# 15 / AwAUI 0.4.4 + AwA.Arc 0.4.2）。仅使用官方只读本地接口，不读内存、不注入、不修改客户端文件。</text>
                         <UpdateCheckCard Backend="@State.Backend" />
                         <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(e => _ = AppHost.OpenUriAsync(DomainConstants.ProjectUrl))">
                             <Icon Document="@ArcIcons.ExternalLink" Size="13px" />
                             <text>打开 GitHub 仓库</text>
                         </Button>
+                    </div>
+
+                    <div class="lol-set-section">
+                        @{
+                            var storage = _storageReport.Value;
+                            bool storageBusy = _storageLoading.Value;
+                            long maxCatBytes = storage is { SqliteCategories.Count: > 0 } ? Math.Max(1, storage.SqliteCategories.Max(x => x.Bytes)) : 1;
+                        }
+                        <div class="lol-row-between flex-wrap gap-2">
+                            <div class="lol-col-tight">
+                                <text class="lol-h2">本地数据与缓存占用</text>
+                                <text class="lol-caption">@(storage is null ? "实时统计 SQLite 数据库与本地目录文件占用。" : $"统计于 {storage.MeasuredAt} · 不含运行内存")</text>
+                            </div>
+                            <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" Disabled="@storageBusy" OnClick="@(_ => LoadStorageUsage())">
+                                <Icon Document="@ArcIcons.RefreshCw" Size="13px" />
+                                <text>@(storageBusy ? "统计中…" : "重新统计")</text>
+                            </Button>
+                        </div>
+
+                        @if (storage is null)
+                        {
+                            <div class="lol-panel-muted py-3 px-3">
+                                <text class="lol-caption">@(storageBusy ? "正在读取本机文件与 SQLite 表大小…" : "暂无统计数据，点击右上角「重新统计」。")</text>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="lol-kpi-grid-3">
+                                <div class="lol-panel-muted gap-1 py-2.5 px-3">
+                                    <text class="lol-caption">本地总占用</text>
+                                    <text class="lol-h1 lol-mono">@LolDesktop.Core.Storage.StorageUsageInspector.FormatBytes(storage.TotalDiskBytes)</text>
+                                </div>
+                                <div class="lol-panel-muted gap-1 py-2.5 px-3">
+                                    <text class="lol-caption">SQLite 数据库（含 WAL）</text>
+                                    <text class="lol-h1 lol-mono">@LolDesktop.Core.Storage.StorageUsageInspector.FormatBytes(storage.SqliteDiskBytes)</text>
+                                </div>
+                                <div class="lol-panel-muted gap-1 py-2.5 px-3">
+                                    <text class="lol-caption">其他本地文件 / 空闲页</text>
+                                    <text class="lol-h1 lol-mono">@LolDesktop.Core.Storage.StorageUsageInspector.FormatBytes(storage.OtherFilesBytes)</text>
+                                    @if (storage.SqliteFreeBytes > 0)
+                                    {
+                                        <text class="lol-caption lol-mono">可回收空闲页 @LolDesktop.Core.Storage.StorageUsageInspector.FormatBytes(storage.SqliteFreeBytes)</text>
+                                    }
+                                </div>
+                            </div>
+
+                            <div class="lol-col gap-1.5">
+                                <text class="lol-h3">存储位置明细</text>
+                                @foreach (var loc in storage.Locations)
+                                {
+                                    string locKey = $"st-{loc.Key}";
+                                    string locPath = loc.Path;
+                                    bool isCopied = copiedPathKey == locKey;
+                                    <div @key="@locKey" class="lol-row-between lol-panel-muted py-2 px-3 gap-3">
+                                        <div class="lol-col-tight min-w-0 lol-grow">
+                                            <div class="lol-row-tight flex-wrap">
+                                                <text class="lol-caption font-semibold lol-nowrap">@loc.Label</text>
+                                                <div class="lol-tag"><text class="lol-mono">@LolDesktop.Core.Storage.StorageUsageInspector.FormatBytes(loc.Bytes)</text></div>
+                                                <text class="lol-caption">@loc.Note</text>
+                                            </div>
+                                            <text class="lol-caption lol-mono lol-truncate min-w-0">@locPath</text>
+                                        </div>
+                                        <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(ev => CopyPath(locKey, locPath))">
+                                            <Icon Document="@(isCopied ? ArcIcons.Check : ArcIcons.Copy)" Size="12px" />
+                                            <text>@(isCopied ? "已复制" : "复制")</text>
+                                        </Button>
+                                    </div>
+                                }
+                            </div>
+
+                            @if (storage.SqliteCategories.Count > 0)
+                            {
+                                <div class="lol-col gap-1.5">
+                                    <text class="lol-h3">SQLite 内部数据分类（按有效负载估算）</text>
+                                    @foreach (var cat in storage.SqliteCategories)
+                                    {
+                                        double pct = Math.Clamp(cat.Bytes / (double)maxCatBytes * 100.0, 2.0, 100.0);
+                                        <div @key="@($"st-cat-{cat.Key}")" class="lol-panel-muted gap-1 py-2 px-3">
+                                            <div class="lol-row-between gap-2">
+                                                <text class="lol-caption font-semibold">@cat.Label</text>
+                                                <text class="lol-caption lol-mono">@cat.RowCount 条 · @LolDesktop.Core.Storage.StorageUsageInspector.FormatBytes(cat.Bytes)</text>
+                                            </div>
+                                            <div class="lol-score-bar-track">
+                                                <div class="lol-score-bar-fill" style="@(string.Create(CultureInfo.InvariantCulture, $"width:{pct:F1}%;"))"></div>
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        }
                     </div>
                 }
             </div>
@@ -384,8 +475,10 @@
     private readonly State<bool> _aiEnabled = new(false);
     private readonly State<string> _aiProvider = new("deepseek");
     private readonly State<string> _aiBaseUrl = new("https://api.deepseek.com");
-    private readonly State<string> _aiModel = new("deepseek-chat");
+    private readonly State<string> _aiModel = new("deepseek-flash");
     private readonly State<string> _aiApiKey = new("");
+    private readonly State<LolDesktop.Core.Storage.StorageUsageReport?> _storageReport = new((LolDesktop.Core.Storage.StorageUsageReport?)null);
+    private readonly State<bool> _storageLoading = new(false);
     private int _aiDraftSyncedRev = -1;
     private bool _aiDraftSyncScheduled;
 
@@ -480,6 +573,33 @@
 
     private static string NavCls(bool active) => active ? "lol-set-nav-item lol-set-nav-active" : "lol-set-nav-item";
 
+    private void SelectTab(string navId)
+    {
+        _tab.Value = navId;
+        if (navId == "about" && _storageReport.Peek() is null && !_storageLoading.Peek())
+            LoadStorageUsage();
+    }
+
+    private void LoadStorageUsage()
+    {
+        if (_storageLoading.Peek()) return;
+        _storageLoading.Value = true;
+        var paths = State.Paths;
+        var db = State.Database;
+        _ = Task.Run(() =>
+        {
+            LolDesktop.Core.Storage.StorageUsageReport? report = null;
+            try { report = LolDesktop.Core.Storage.StorageUsageInspector.Inspect(paths, db); }
+            catch { }
+            UiDispatcher.Post(() =>
+            {
+                if (_unmounted) return;
+                _storageReport.Value = report;
+                _storageLoading.Value = false;
+            });
+        });
+    }
+
     private void ScheduleAiDraftSync()
     {
         int rev = State.StateRev.Peek();
@@ -513,7 +633,7 @@
         {
             case "deepseek":
                 _aiBaseUrl.Value = "https://api.deepseek.com";
-                _aiModel.Value = "deepseek-chat";
+                _aiModel.Value = "deepseek-flash";
                 break;
             case "openai":
                 _aiBaseUrl.Value = "https://api.openai.com";

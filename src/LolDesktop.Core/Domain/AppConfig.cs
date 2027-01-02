@@ -139,7 +139,7 @@ public sealed class AiCoachConfig
     public string Provider { get; set; } = "deepseek";
     public string BaseUrl { get; set; } = "https://api.deepseek.com";
     public string ApiKey { get; set; } = "";
-    public string Model { get; set; } = "deepseek-chat";
+    public string Model { get; set; } = "deepseek-flash";
     public string Language { get; set; } = "zh-CN";
 }
 
@@ -273,6 +273,14 @@ public static class AppConfigDefaults
         config.Ai ??= new();
         if (config.Privacy is null) { config.Privacy = new(); changed = true; }
         if (config.AiCoach is null) { config.AiCoach = new(); changed = true; }
+        if ((string.IsNullOrWhiteSpace(config.AiCoach.Provider) ||
+             string.Equals(config.AiCoach.Provider.Trim(), "deepseek", StringComparison.OrdinalIgnoreCase)) &&
+            (string.Equals(config.AiCoach.Model?.Trim(), "deepseek-chat", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(config.AiCoach.Model?.Trim(), "deepseek-reasoner", StringComparison.OrdinalIgnoreCase)))
+        {
+            config.AiCoach.Model = "deepseek-flash";
+            changed = true;
+        }
         if (config.StatusMessagePresets is null) { config.StatusMessagePresets = CreateDefaultStatusMessagePresets(); changed = true; }
         if (config.LootDisenchantWhitelist is null) { config.LootDisenchantWhitelist = []; changed = true; }
         if (config.MatchFilterPresets is null) { config.MatchFilterPresets = []; changed = true; }

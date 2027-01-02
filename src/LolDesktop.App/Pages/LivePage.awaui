@@ -83,6 +83,10 @@
 
         MatchSummary? recapMatch = !isCleared ? rawLobby?.RecentMatch : null;
         bool showRecap = recapMatch is not null && (!hasPlayers || isRoom);
+        bool isFixtureMode = State.CurrentMode.Value == DataMode.Fixture;
+        bool isInGamePhase = lobby is not null && LivePanelLogic.ActiveGamePhases.Contains(lobby.Phase);
+        LiveInGameSnapshot? inGameSnap = !isCleared && !isRoom ? _inGameSnapshot.Value : null;
+        bool showInGameOverview = inGameSnap is not null && (isFixtureMode || isInGamePhase);
         bool autoSubDisabled = !auto.Enabled || auto.AdvisoryMode;
         (string Key, string Label, IReadOnlyList<int> Ids)[] poolPreviews =
         [
@@ -340,6 +344,16 @@
                               OnInspectEncounter="@InspectEncounter" />
         }
 
+        <!-- Screen 3: Scrollable In-Game Overall Match Telemetry (Real-Time Live Client Data) -->
+        @if (showInGameOverview && inGameSnap is not null)
+        {
+            <LiveInGameOverviewPanel Backend="@State.Backend"
+                                     Snapshot="@inGameSnap"
+                                     IsDark="@State.IsDark.Value"
+                                     PrivacyActive="@privacyActive"
+                                     MaskSelfName="@maskSelfName" />
+        }
+
         <!-- Recent Match Recap when idle or in room phase -->
         @if (showRecap && recapMatch is not null)
         {
@@ -568,6 +582,7 @@
 
     private readonly State<IReadOnlyDictionary<int, AramBalanceEntry>> _aramBalances = new(new Dictionary<int, AramBalanceEntry>());
     private readonly State<LiveRespawnStatus?> _respawn = new((LiveRespawnStatus?)null);
+    private readonly State<LiveInGameSnapshot?> _inGameSnapshot = new((LiveInGameSnapshot?)null);
     private readonly State<BuildModalTarget?> _buildModalTarget = new((BuildModalTarget?)null);
     private LiveLobby? _cachedAlertLobby;
     private IReadOnlyDictionary<string, IReadOnlyList<string>>? _cachedAlertNotes;
@@ -577,6 +592,7 @@
     private UiTimer? _respawnTimer;
     private bool _respawnTimerRunning;
     private int _respawnPolling;
+    private int _snapshotTick;
     private bool _mounted;
     private static readonly IReadOnlyList<LiveBenchChampion> EmptyBench = [];
 
@@ -639,7 +655,7 @@
         bool shouldPoll = _mounted
             && !isCleared
             && lobby is not null
-            && string.Equals(lobby.Phase, "InProgress", StringComparison.OrdinalIgnoreCase);
+            && LivePanelLogic.ActiveGamePhases.Contains(lobby.Phase);
 
         if (!shouldPoll)
         {
@@ -650,6 +666,9 @@
             }
             if (_respawn.Peek() is not null)
                 _respawn.Value = null;
+            if (State.CurrentMode.Peek() != DataMode.Fixture && _inGameSnapshot.Peek() is not null)
+                _inGameSnapshot.Value = null;
+            _snapshotTick = 0;
             return;
         }
 
@@ -660,6 +679,7 @@
         }
         if (!_respawnTimerRunning)
         {
+            _snapshotTick = 0;
             _respawnTimer.Start();
             _respawnTimerRunning = true;
         }
@@ -686,19 +706,26 @@
             return;
         }
         LiveLobby? cur = _lobby.Peek();
-        if (cur is null || !string.Equals(cur.Phase, "InProgress", StringComparison.OrdinalIgnoreCase))
+        if (cur is null || !LivePanelLogic.ActiveGamePhases.Contains(cur.Phase))
         {
             SyncRespawnTimer(cur, _cleared.Peek());
             return;
         }
+        bool pollRespawn = string.Equals(cur.Phase, "InProgress", StringComparison.OrdinalIgnoreCase);
+        bool pollSnapshot = _snapshotTick++ % 3 == 0;
+        if (!pollRespawn && !pollSnapshot) return;
         if (Interlocked.CompareExchange(ref _respawnPolling, 1, 0) != 0) return;
         ILolBackend backend = State.Backend;
         _ = Task.Run(async () =>
         {
             LiveRespawnStatus? status = null;
+            LiveInGameSnapshot? snap = null;
             try
             {
-                status = await backend.GetSelfRespawnStatusAsync().ConfigureAwait(false);
+                if (pollRespawn)
+                    status = await backend.GetSelfRespawnStatusAsync().ConfigureAwait(false);
+                if (pollSnapshot)
+                    snap = await backend.GetLiveInGameSnapshotAsync().ConfigureAwait(false);
             }
             catch { }
             finally
@@ -708,9 +735,12 @@
                 {
                     if (!_mounted || _cleared.Peek()) return;
                     LiveLobby? nowLobby = _lobby.Peek();
-                    if (nowLobby is null || !string.Equals(nowLobby.Phase, "InProgress", StringComparison.OrdinalIgnoreCase))
+                    if (nowLobby is null || !LivePanelLogic.ActiveGamePhases.Contains(nowLobby.Phase))
                         return;
-                    _respawn.Value = status;
+                    if (pollRespawn)
+                        _respawn.Value = status;
+                    if (pollSnapshot && snap is not null)
+                        _inGameSnapshot.Value = snap;
                 });
             }
         });
@@ -752,11 +782,14 @@
             var jgDict = new Dictionary<string, JunglePathMap>(StringComparer.OrdinalIgnoreCase);
             Dictionary<int, string>? names = null;
             Dictionary<int, AramBalanceEntry>? fetchedAram = null;
+            LiveInGameSnapshot? fetchedSnapshot = null;
             bool needAramBalances = _aramBalances.Peek().Count == 0;
 
             try
             {
                 lobby = await backend.GetLiveLobbyAsync().ConfigureAwait(false);
+                if (isFixture || LivePanelLogic.ActiveGamePhases.Contains(lobby.Phase))
+                    fetchedSnapshot = await backend.GetLiveInGameSnapshotAsync().ConfigureAwait(false);
                 enc = await backend.GetEncountersAsync(limitGames: 40).ConfigureAwait(false);
                 encIdx = LiveClassicBoard.BuildEncounterIndex(enc);
                 foreach (var (k, v) in encIdx) encCounts[k] = v.Count;
@@ -828,6 +861,8 @@
                     _jungleMaps.Value = jgDict;
                     if (fetchedAram is not null) _aramBalances.Value = fetchedAram;
                     if (names is not null) _champNames.Value = names;
+                    if (fetchedSnapshot is not null) _inGameSnapshot.Value = fetchedSnapshot;
+                    else if (!isFixture && (lobby is null || !LivePanelLogic.ActiveGamePhases.Contains(lobby.Phase ?? ""))) _inGameSnapshot.Value = null;
                     _hasLoaded = true;
                     _loading.Value = false;
                     _rev.Value++;
@@ -843,6 +878,7 @@
         _quickEncounterPlayer.Value = null;
         _inspectEncounter.Value = null;
         _buildModalTarget.Value = null;
+        _inGameSnapshot.Value = null;
         _cleared.Value = true;
         SyncRespawnTimer(_lobby.Peek(), isCleared: true);
         _rev.Value++;

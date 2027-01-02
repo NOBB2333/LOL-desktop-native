@@ -124,9 +124,9 @@
   background: var(--lol-surface-2); overflow: hidden;
   display: flex; flex-direction: column;
 }
-.lol-match-win { border-left: 3px solid var(--lol-win); }
-.lol-match-loss { border-left: 3px solid var(--lol-red); }
-.lol-match-unfinished { border-left: 3px solid var(--lol-amber); }
+.lol-match-win { border-color: var(--lol-win-border); }
+.lol-match-loss { border-color: var(--lol-red-border); }
+.lol-match-unfinished { border-color: var(--lol-amber-border); }
 .lol-match-row {
   display: flex; flex-direction: row; align-items: center; gap: 12px;
   padding: 9px 12px; cursor: pointer;
@@ -182,8 +182,13 @@
   background: var(--lol-surface-2); border: 1px solid var(--lol-border-subtle);
   display: flex; flex-direction: column; gap: 5px;
 }
-.lol-ban-side-blue { border-top: 2px solid var(--lol-blue); }
-.lol-ban-side-red { border-top: 2px solid var(--lol-red); }
+.lol-ban-side-blue { border-color: var(--lol-blue-border); }
+.lol-ban-side-red { border-color: var(--lol-red-border); }
+.lol-team-dot {
+  width: 6px; height: 6px; border-radius: 999px; flex-shrink: 0;
+}
+.lol-team-dot-blue { background: var(--lol-blue); }
+.lol-team-dot-red { background: var(--lol-red); }
 .lol-ban-chip {
   display: flex; flex-direction: row; align-items: center; gap: 4px;
   padding: 2px 6px 2px 3px; border-radius: 5px;
@@ -192,16 +197,16 @@
 
 /* Full Match History Detail Card (11-column dense layout) */
 .lol-mh {
+  position: relative;
   flex-shrink: 0; min-width: 0; overflow: hidden;
   border-radius: var(--lol-r-lg); border: 1px solid var(--lol-border);
-  border-left: 4px solid var(--lol-accent);
   background: var(--lol-surface-2);
   display: flex; flex-direction: column;
   box-shadow: var(--lol-shadow-card);
 }
-.lol-mh-win { border-left-color: var(--lol-win); }
-.lol-mh-loss { border-left-color: var(--lol-red); }
-.lol-mh-unfinished { border-left-color: var(--lol-amber); }
+.lol-mh-win { border-color: var(--lol-win-border); }
+.lol-mh-loss { border-color: var(--lol-red-border); }
+.lol-mh-unfinished { border-color: var(--lol-amber-border); }
 .lol-mh-header {
   display: flex; flex-direction: row; align-items: center; justify-content: space-between;
   flex-wrap: wrap; gap: 10px;
@@ -242,13 +247,15 @@
   border: 1px solid var(--lol-border-subtle); background: var(--lol-surface-2);
   display: flex; flex-direction: column;
 }
-.lol-mh-team-blue { border-top: 2px solid var(--lol-blue); }
-.lol-mh-team-red { border-top: 2px solid var(--lol-red); }
+.lol-mh-team-blue { border-color: var(--lol-blue-border); }
+.lol-mh-team-red { border-color: var(--lol-red-border); }
 .lol-mh-team-head {
   display: flex; flex-direction: row; align-items: center; justify-content: space-between;
   padding: 7px 10px; border-bottom: 1px solid var(--lol-border-subtle);
   background: var(--lol-surface-1);
 }
+.lol-mh-team-blue .lol-mh-team-head { background: var(--lol-blue-soft); border-bottom-color: var(--lol-blue-border); }
+.lol-mh-team-red .lol-mh-team-head { background: var(--lol-red-soft); border-bottom-color: var(--lol-red-border); }
 .lol-mh-table-scroll { width: 100%; max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
 .lol-mh-table { width: 100%; min-width: 862px; display: flex; flex-direction: column; }
 .lol-mh-thead {
@@ -606,7 +613,6 @@
   align-items: center; gap: 10px;
   padding: 8px 10px; border-radius: var(--lol-r-md);
   background: var(--lol-surface-2); border: 1px solid var(--lol-border-subtle);
-  border-left-width: 3px;
   min-width: 0;
   transition: border-color var(--lol-dur-fast) var(--lol-ease-out),
               background-color var(--lol-dur-fast) var(--lol-ease-out);
@@ -617,12 +623,10 @@
 .lol-enc-row-win {
   background: var(--lol-win-soft);
   border-color: var(--lol-win-border);
-  border-left-color: var(--lol-win);
 }
 .lol-enc-row-loss {
   background: var(--lol-red-soft);
   border-color: var(--lol-red-border);
-  border-left-color: var(--lol-red);
 }
 .lol-enc-badge-unknown {
   background: var(--lol-surface-1);
@@ -917,10 +921,9 @@
   border-radius: var(--lol-r-md);
   background: var(--lol-surface-2);
   border: 1px solid var(--lol-border-subtle);
-  border-left-width: 3px;
 }
-.lol-turn-blue { border-left-color: var(--lol-blue); }
-.lol-turn-red { border-left-color: var(--lol-red); }
+.lol-turn-blue { background: var(--lol-blue-soft); border-color: var(--lol-blue-border); }
+.lol-turn-red { background: var(--lol-red-soft); border-color: var(--lol-red-border); }
 
 .lol-bench-track {
   position: relative;
@@ -953,14 +956,14 @@
   display: flex; flex-direction: column; gap: 12px;
 }
 .lol-recap-hero {
+  position: relative;
   display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px;
   padding: 12px 14px;
   border-radius: var(--lol-r-lg);
   border: 1px solid var(--lol-border);
-  border-left-width: 4px;
 }
-.lol-recap-win { background: var(--lol-win-soft); border-color: var(--lol-win-border); border-left-color: var(--lol-win); }
-.lol-recap-loss { background: var(--lol-red-soft); border-color: var(--lol-red-border); border-left-color: var(--lol-red); }
+.lol-recap-win { background: var(--lol-win-soft); border-color: var(--lol-win-border); }
+.lol-recap-loss { background: var(--lol-red-soft); border-color: var(--lol-red-border); }
 .lol-diverging-row {
   display: grid;
   grid-template-columns: 76px minmax(0, 1fr) 104px;
@@ -1250,6 +1253,48 @@
   background: var(--lol-win-soft);
   border-color: var(--lol-win-border);
   color: var(--lol-win);
+}
+
+/* Multi-Week Daily W/L Slash Calendar (Dashboard ClimbTrajectoryCard tab) */
+.lol-cal-grid {
+  display: flex; flex-direction: column; gap: 3px;
+}
+.lol-cal-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+}
+.lol-cal-head-cell {
+  font-size: 10px; font-weight: 600; color: var(--arc-text-muted);
+  text-align: center; padding-bottom: 1px;
+}
+.lol-cal-cell {
+  height: 34px; padding: 2px 4px;
+  border-radius: 5px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;
+  border: 1px solid var(--lol-border-subtle);
+  min-width: 0;
+}
+.lol-cal-date {
+  font-size: 9px; line-height: 1.0; color: var(--arc-text-muted); opacity: 0.85;
+}
+.lol-cal-wl {
+  font-size: 11px; font-weight: 700; line-height: 1.2;
+}
+.lol-cal-empty {
+  background: var(--lol-surface-2); color: var(--arc-text-muted);
+}
+.lol-cal-future {
+  background: transparent; border-style: dashed; border-color: var(--lol-border-subtle); color: var(--arc-text-muted); opacity: 0.45;
+}
+.lol-cal-win {
+  background: var(--lol-win-soft); border-color: var(--lol-win-border); color: var(--lol-win);
+}
+.lol-cal-loss {
+  background: var(--lol-red-soft); border-color: var(--lol-red-border); color: var(--lol-red);
+}
+.lol-cal-even {
+  background: var(--lol-amber-soft); border-color: var(--lol-amber-border); color: var(--lol-amber);
 }
 .lol-heatmap-mid {
   background: var(--lol-accent-soft);

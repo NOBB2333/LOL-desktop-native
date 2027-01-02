@@ -42,23 +42,32 @@
 }
 
 .lol-nav-item {
-  height: 36px; width: 100%; padding: 0 11px;
+  position: relative;
+  height: 36px; width: 100%; padding: 0 13px;
   display: flex; flex-direction: row; align-items: center; gap: 10px;
-  border-radius: var(--lol-r-md); border: 1px solid transparent; border-left: 3px solid transparent;
+  border-radius: var(--lol-r-md); border: 1px solid transparent;
   color: var(--arc-text-secondary); font-size: 13px; font-weight: 500;
   cursor: pointer;
   transition: background-color var(--lol-dur-fast) var(--lol-ease-out),
               color var(--lol-dur-fast) var(--lol-ease-out),
               transform var(--lol-dur-press) var(--lol-ease-out);
 }
-.lol-nav-item-compact { width: 44px; height: 40px; padding: 0; border-left-width: 1px; justify-content: center; }
+.lol-nav-item-compact { width: 44px; height: 40px; padding: 0; justify-content: center; }
 .lol-nav-item:active { transform: scale(0.97); }
 .lol-nav-item-active {
   background: var(--lol-accent-soft);
   color: var(--lol-accent);
   border-color: var(--lol-accent-border);
-  border-left-color: var(--lol-accent);
   font-weight: 650;
+}
+/* Floating rounded-cap vertical accent bar (eliminates tapered border-left wedges on rounded corners) */
+.lol-nav-pill-bar {
+  position: absolute; left: 3px; top: 8px; bottom: 8px; width: 3px;
+  border-radius: 999px; background: var(--lol-accent); pointer-events: none;
+}
+.lol-side-pill {
+  position: absolute; left: 3px; top: 9px; bottom: 9px; width: 3px;
+  border-radius: 999px; pointer-events: none;
 }
 @media (hover: hover) and (pointer: fine) {
   .lol-nav-item:hover { background: var(--arc-ghost-raised-hover); color: var(--arc-foreground); }
@@ -78,7 +87,7 @@
 .lol-status-chip:hover { border-color: var(--lol-border-strong); }
 /* Theme + links row. The icon-only ThemeSwitcher lives in a slot whose width mirrors a nav item's
    icon column so the sun/moon icon shares the exact same vertical axis as 设置 / nav icons above:
-   - expanded: nav icon center = 3px border-left + 11px padding + 17px/2 = 22.5px => slot 45px centered
+   - expanded: nav icon center = 1px border + 13px padding + 17px/2 = 22.5px => slot 45px centered
    - compact:  nav item is a centered 44x40 box => slot 44x40 centered in a 44px-wide utils row */
 .lol-rail-utils {
   display: flex; flex-direction: row; align-items: center; gap: 0;
