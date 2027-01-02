@@ -78,6 +78,10 @@ public sealed class LiveBackendService : ILolBackend
     private readonly IClientLauncher _launcher;
     private readonly GameRecordingEngine _recording = new();
     private readonly AutomationEngine _automation = new();
+    private readonly AiCoachClient _aiCoach = new();
+    private readonly Lock _streamingProbeGate = new();
+    private long _streamingProbeLastTicks;
+    private bool _streamingProbeCachedResult;
     private readonly bool _ownsHttp;
     private readonly bool _ownsWs;
     private readonly bool _ownsHotkeys;
@@ -98,6 +102,23 @@ public sealed class LiveBackendService : ILolBackend
     private Dictionary<string, int> _championIdByName = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<int, double> _physicalShareByChampion = new();
     private readonly Dictionary<string, string> _locatedSgpByPuuid = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SgpTtlCache<string, string> _locatedSgpTtlCache = new(SgpClient.DefaultLocatedServerTtl, maxEntries: 512, StringComparer.OrdinalIgnoreCase);
+    private readonly SgpTtlCache<string, string> _puuidByRiotIdCache = new(SgpClient.DefaultHotCacheTtl, maxEntries: 256, StringComparer.OrdinalIgnoreCase);
+    private readonly SgpTtlCache<string, SummonerSearchResult> _searchHotCache = new(SgpClient.DefaultHotCacheTtl, maxEntries: 256, StringComparer.OrdinalIgnoreCase);
+    private readonly SgpRequestCoalescer<string, SummonerSearchResult> _searchCoalescer = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SgpTtlCache<string, MatchHistoryPage> _historyPageCache = new(SgpClient.DefaultHistoryPageCacheTtl, maxEntries: 128, StringComparer.OrdinalIgnoreCase);
+    private readonly SgpRequestCoalescer<string, MatchHistoryPage> _historyPageCoalescer = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SgpTtlCache<string, (List<MatchSummary> Matches, string Source)> _lcuWindowCache = new(SgpClient.DefaultHistoryPageCacheTtl, maxEntries: 64, StringComparer.OrdinalIgnoreCase);
+    private readonly SgpRequestCoalescer<string, (List<MatchSummary> Matches, string Source)> _lcuWindowCoalescer = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SgpTtlCache<long, MatchSummary> _matchDetailMemCache = new(TimeSpan.FromMinutes(10), maxEntries: 256);
+    private readonly SgpRequestCoalescer<long, MatchSummary?> _matchDetailCoalescer = new();
+    private readonly SgpRequestCoalescer<string, string?> _rsoTokenCoalescer = new(StringComparer.Ordinal);
+    private readonly Lock _friendsCacheGate = new();
+    private (long FetchedAtMs, FriendToolsSnapshot Snapshot)? _friendsMemCache;
+    private const int LcuFullWindowEndIndex = 49;
+    private const int LcuFullWindowCount = LcuFullWindowEndIndex + 1;
+    private static readonly TimeSpan FriendsSearchCacheTtl = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan EmptySearchCacheTtl = TimeSpan.FromSeconds(15);
     private readonly HashSet<long> _recordedBpGameIds = [];
     private static readonly long AbilityValuesNegativeTtlTicks = Stopwatch.Frequency * 5L * 60L;
     private readonly ConcurrentDictionary<int, ChampionAbilities> _abilitiesMemCache = new();
@@ -235,8 +256,12 @@ public sealed class LiveBackendService : ILolBackend
             GetChampionIdByNameSnapshot(),
             ct).ConfigureAwait(false);
 
-        if (Config.Automation.WantsBackgroundTick && conn.Status == ConnectionStatus.Connected)
+        if ((Config.Automation.WantsBackgroundTick ||
+             (Config.Automation.Enabled && !Config.Automation.AdvisoryMode && Config.Automation.AramAutoTrade)) &&
+            conn.Status == ConnectionStatus.Connected)
+        {
             await RunAutomationTickAsync(ct).ConfigureAwait(false);
+        }
     }
 
     // ---- Connection & WebSocket lifecycle ----
@@ -445,10 +470,17 @@ public sealed class LiveBackendService : ILolBackend
             _respawnClient.Reset();
 
         ConnectionState? updated = null;
+        bool invalidateHistory = false;
         lock (_stateGate)
         {
             if (_connection.Status != ConnectionStatus.Connected) return;
             if (string.Equals(_connection.Phase, phase, StringComparison.Ordinal)) return;
+            string? prevPhase = _connection.Phase;
+            invalidateHistory =
+                string.Equals(phase, "EndOfGame", StringComparison.OrdinalIgnoreCase) ||
+                ((string.Equals(prevPhase, "InProgress", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(prevPhase, "EndOfGame", StringComparison.OrdinalIgnoreCase)) &&
+                 !string.Equals(phase, "InProgress", StringComparison.OrdinalIgnoreCase));
             _connection = _connection with
             {
                 Phase = phase,
@@ -456,6 +488,11 @@ public sealed class LiveBackendService : ILolBackend
                 CheckedAt = DateTimeOffset.UtcNow.ToString("O")
             };
             updated = _connection;
+        }
+        if (invalidateHistory)
+        {
+            _historyPageCache.Clear();
+            _lcuWindowCache.Clear();
         }
         if (updated is not null)
             ConnectionChanged?.Invoke(updated);
@@ -709,12 +746,30 @@ public sealed class LiveBackendService : ILolBackend
                 {
                     if (m.ValueKind != JsonValueKind.Object) continue;
                     string puuid = GetString(m, "puuid");
-                    string name = GetString(m, "gameName");
-                    if (name.Length == 0) name = GetString(m, "summonerName");
-                    string tag = GetString(m, "gameTag");
-                    if (tag.Length == 0) tag = GetString(m, "tagLine");
+                    bool isSelf = !string.IsNullOrWhiteSpace(conn.Puuid) &&
+                                  string.Equals(puuid, conn.Puuid, StringComparison.OrdinalIgnoreCase);
+
+                    string name = FirstNonEmpty(
+                        GetString(m, "gameName"),
+                        GetString(m, "summonerName"),
+                        GetString(m, "displayName"),
+                        GetString(m, "summonerInternalName"),
+                        GetString(m, "internalName"));
+                    if (name.Length == 0 && isSelf)
+                        name = FirstNonEmpty(conn.GameName, conn.SummonerName);
+
+                    string tag = FirstNonEmpty(GetString(m, "gameTag"), GetString(m, "tagLine"));
+                    if (tag.Length == 0 && isSelf && !string.IsNullOrWhiteSpace(conn.TagLine))
+                        tag = conn.TagLine;
+
                     int icon = (int)GetInt64(m, "summonerIconId");
+                    if (icon <= 0 && isSelf && conn.ProfileIconId is > 0)
+                        icon = conn.ProfileIconId.Value;
+
                     int? lvl = GetNullableInt32(m, "summonerLevel");
+                    if (lvl is not > 0 && isSelf && conn.SummonerLevel is > 0)
+                        lvl = conn.SummonerLevel;
+
                     string pos = FormatUtils.NormalizePosition(GetString(m, "firstPositionPreference"));
                     bool isBot = GetBool(m, "isBot");
                     members.Add(CreateSkeletonPlayer(
@@ -913,7 +968,8 @@ public sealed class LiveBackendService : ILolBackend
                 GameId: gameId,
                 BpPhase: timerPhase,
                 BpRemainingSeconds: bpRemaining,
-                BenchChampions: benchChampions);
+                BenchChampions: benchChampions,
+                AramTeamSide: allyTeamId);
 
             return (lobby, new ChampSelectParseMeta(timerPhase, bpRemaining, allLocked, allyTeamId));
         }
@@ -1085,7 +1141,8 @@ public sealed class LiveBackendService : ILolBackend
                 DateTimeOffset.UtcNow.ToString("O"),
                 IsFixture: false,
                 GameId: gameId,
-                IsGsmEnriched: isGsmEnriched);
+                IsGsmEnriched: isGsmEnriched,
+                AramTeamSide: allyTeamAbs);
 
             return (lobby, allyTeamAbs);
         }
@@ -1170,6 +1227,23 @@ public sealed class LiveBackendService : ILolBackend
 
         PublishProgress(active: total > 0);
 
+        ConnectionState connSnapshot;
+        lock (_stateGate) connSnapshot = _connection;
+
+        // Batch-resolve missing Riot ID namesets once for lobby/room members whose names or tags came back blank.
+        var missingIdentityPuuids = ally.Concat(enemy)
+            .Where(p => !p.IsBot && RosterMerge.IdentityQuality(p.Puuid) >= 2 &&
+                        (IsPlaceholderPlayerName(p.GameName) || string.IsNullOrWhiteSpace(p.TagLine)))
+            .Select(p => p.Puuid)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        Task<Dictionary<string, (string GameName, string TagLine)>>? namesetTask = missingIdentityPuuids.Count > 0
+            ? ResolveNamesetsForPuuidsAsync(missingIdentityPuuids, ct)
+            : null;
+        Dictionary<string, (string GameName, string TagLine)> resolvedNamesets = namesetTask is not null
+            ? await namesetTask.ConfigureAwait(false)
+            : [];
+
         using var gate = new SemaphoreSlim(MaxPlayerStatsConcurrency, MaxPlayerStatsConcurrency);
         var tasks = new Task[total];
         for (int i = 0; i < total; i++)
@@ -1208,9 +1282,34 @@ public sealed class LiveBackendService : ILolBackend
                     catch (OperationCanceledException) { throw; }
                     catch { }
 
+                    bool isSelf = !string.IsNullOrWhiteSpace(connSnapshot.Puuid) &&
+                                  string.Equals(p.Puuid, connSnapshot.Puuid, StringComparison.OrdinalIgnoreCase);
+                    resolvedNamesets.TryGetValue(p.Puuid, out var ns);
+
+                    string bestGameName = FirstNonEmpty(
+                        ns.GameName,
+                        stat.GameName,
+                        !IsPlaceholderPlayerName(p.GameName) ? p.GameName : null,
+                        isSelf ? connSnapshot.GameName : null,
+                        isSelf ? connSnapshot.SummonerName : null);
+                    if (bestGameName.Length == 0) bestGameName = p.GameName;
+
+                    string bestTagLine = !string.IsNullOrWhiteSpace(p.TagLine)
+                        ? p.TagLine
+                        : FirstNonEmpty(ns.TagLine, stat.TagLine, isSelf ? connSnapshot.TagLine : null);
+
+                    int bestIconId = p.ProfileIconId != DomainConstants.DefaultProfileIconId && p.ProfileIconId > 0
+                        ? p.ProfileIconId
+                        : (stat.ProfileIconId is > 0
+                            ? stat.ProfileIconId.Value
+                            : (isSelf && connSnapshot.ProfileIconId is > 0 ? connSnapshot.ProfileIconId.Value : p.ProfileIconId));
+
                     var enriched = p with
                     {
-                        SummonerLevel = stat.SummonerLevel ?? p.SummonerLevel,
+                        GameName = bestGameName,
+                        TagLine = bestTagLine,
+                        ProfileIconId = bestIconId,
+                        SummonerLevel = stat.SummonerLevel ?? p.SummonerLevel ?? (isSelf ? connSnapshot.SummonerLevel : null),
                         SoloRank = stat.SoloRank,
                         FlexRank = stat.FlexRank,
                         RankTier = stat.SoloRank?.Tier ?? stat.FlexRank?.Tier ?? "UNRANKED",
@@ -1273,6 +1372,26 @@ public sealed class LiveBackendService : ILolBackend
 
     // ---- Match History, Detail, Timeline & Recording ----
 
+    /// <summary>
+    /// Invalidates hot in-memory summoner search and match-history caches (used on explicit user refresh).
+    /// </summary>
+    public void InvalidateSearchAndHistoryCache(string? subject = null)
+    {
+        if (string.IsNullOrWhiteSpace(subject))
+        {
+            _searchHotCache.Clear();
+            _historyPageCache.Clear();
+            _lcuWindowCache.Clear();
+            return;
+        }
+
+        string trimmed = subject.Trim();
+        _searchHotCache.Clear();
+        _historyPageCache.Clear();
+        _lcuWindowCache.Clear();
+        _puuidByRiotIdCache.Remove(trimmed);
+    }
+
     public Task<MatchHistoryPage> GetMatchHistoryAsync(string? subject = null, int page = 1, int pageSize = 10, CancellationToken ct = default) =>
         GetMatchHistoryFilteredAsync(subject, page, pageSize, filters: null, ct);
 
@@ -1305,89 +1424,146 @@ public sealed class LiveBackendService : ILolBackend
         bool rankedOnly = filterQueueId is null && Config.Providers.RankedOnly;
         string resultFilter = (filters?.ResultFilter ?? "all").Trim().ToLowerInvariant();
         bool needsScan = !includeUnfinished || rankedOnly || filterQueueId is not null || resultFilter is "win" or "loss";
+        string platformKey = SgpCatalog.StripTencentPrefix(conn.PlatformId);
+        string pageCacheKey = $"{platformKey}|{targetPuuid.ToLowerInvariant()}|{p}|{ps}|{includeUnfinished}|{rankedOnly}|{filterQueueId ?? 0}|{resultFilter}";
 
-        string source = "lcu";
-        var filtered = new List<MatchSummary>();
-        bool hasMore = false;
+        if (_historyPageCache.TryGet(pageCacheKey, out MatchHistoryPage? hotPage))
+            return hotPage;
 
+        return await _historyPageCoalescer.RunAsync(pageCacheKey, async sharedCt =>
+        {
+            if (_historyPageCache.TryGet(pageCacheKey, out MatchHistoryPage? secondCheck))
+                return secondCheck;
+
+            bool isSelf = string.Equals(targetPuuid, conn.Puuid, StringComparison.OrdinalIgnoreCase);
+
+            // Launch independent profile/tag lookups concurrently with match history fetch!
+            Task<PlayerStatSummary> statTask = FetchSinglePlayerStatAsync(targetPuuid, sharedCt);
+            Task<Dictionary<string, (string GameName, string TagLine)>>? tagTask = !isSelf
+                ? ResolveNamesetsForPuuidsAsync([targetPuuid], sharedCt)
+                : null;
+            Task<(List<MatchSummary> PageMatches, bool HasMore, string Source)> historyTask = FetchMatchHistoryPageSliceAsync(
+                targetPuuid, conn, p, ps, needsScan, includeUnfinished, rankedOnly, filterQueueId, resultFilter, sharedCt);
+
+            if (tagTask is not null)
+                await Task.WhenAll(historyTask, statTask, tagTask).ConfigureAwait(false);
+            else
+                await Task.WhenAll(historyTask, statTask).ConfigureAwait(false);
+
+            (List<MatchSummary> filtered, bool hasMore, string source) = await historyTask.ConfigureAwait(false);
+            PlayerStatSummary subjectStat = await statTask.ConfigureAwait(false);
+
+            // Hydrate ONLY thin rows (Participants.Count < 2) on the visible page using cache-first + bounded parallelism.
+            // SGP v5 responses already contain full 10-player rosters and are skipped with ZERO detail re-fetches!
+            if (filtered.Count > 0 && filtered.Any(static m => m.Participants.Count < 2))
+                filtered = await HydrateThinMatchesAsync(filtered, targetPuuid, conn, sharedCt).ConfigureAwait(false);
+
+            string? subjectName = isSelf ? conn.GameName : subject?.Split('#')[0];
+            string? subjectTag = isSelf ? conn.TagLine : null;
+            if (tagTask is not null)
+            {
+                var tagMap = await tagTask.ConfigureAwait(false);
+                if (tagMap.TryGetValue(targetPuuid, out var resolved))
+                {
+                    if (string.IsNullOrWhiteSpace(subjectName) && resolved.GameName.Length > 0) subjectName = resolved.GameName;
+                    if (resolved.TagLine.Length > 0) subjectTag = resolved.TagLine;
+                }
+            }
+            if (!isSelf && IsUuidLike(subjectName ?? ""))
+                subjectName = null;
+
+            if (!string.IsNullOrWhiteSpace(subjectName) && !string.IsNullOrWhiteSpace(subjectTag))
+                _puuidByRiotIdCache.Set($"{subjectName}#{subjectTag}", targetPuuid);
+
+            var pageResult = new MatchHistoryPage(
+                filtered,
+                p,
+                ps,
+                hasMore,
+                targetPuuid,
+                subjectName,
+                subjectTag,
+                subjectStat.SummonerLevel ?? (isSelf ? conn.SummonerLevel : null),
+                conn.PlatformId,
+                subjectStat.SoloRank ?? (isSelf ? conn.SoloRank : null),
+                subjectStat.FlexRank ?? (isSelf ? conn.FlexRank : null),
+                source);
+
+            if (filtered.Count > 0 || source is "lcu" or "sgp")
+                _historyPageCache.Set(pageCacheKey, pageResult);
+            return pageResult;
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async Task<(List<MatchSummary> PageMatches, bool HasMore, string Source)> FetchMatchHistoryPageSliceAsync(
+        string targetPuuid,
+        ConnectionState conn,
+        int page,
+        int pageSize,
+        bool needsScan,
+        bool includeUnfinished,
+        bool rankedOnly,
+        int? filterQueueId,
+        string resultFilter,
+        CancellationToken ct)
+    {
         if (!needsScan)
         {
-            int beg = (p - 1) * ps;
-            int end = beg + ps; // fetch ps + 1 games for honest HasMore
+            int beg = (page - 1) * pageSize;
+            int end = beg + pageSize; // fetch pageSize + 1 games for honest HasMore
             (List<MatchSummary> batch, string batchSource) =
                 await FetchMatchHistoryBatchAsync(targetPuuid, conn.PlatformId, beg, end, ct).ConfigureAwait(false);
-            source = batchSource;
             if (batch.Count > 0)
+            {
+                CacheFullMatchDetails(batch);
                 PersistMatchesToCache(batch, conn.PlatformId, conn.Puuid);
-            hasMore = batch.Count > ps;
-            filtered = batch.Take(ps).ToList();
+            }
+            bool hasMore = batch.Count > pageSize;
+            return (batch.Take(pageSize).ToList(), hasMore, batchSource);
         }
-        else
+
+        // Filter BEFORE paginating: read the 0..49 LCU full window ONCE (0 ms on subsequent filter/page toggles),
+        // then only fall through to SGP for games 50..99 if more matches are actually needed.
+        int needed = page * pageSize + 1;
+        int offset = 0;
+        string source = "lcu";
+        var seenGameIds = new HashSet<long>();
+        var allRaw = new List<MatchSummary>();
+        var filtered = new List<MatchSummary>();
+
+        while (offset < MaxHistoryFilterScanGames && filtered.Count < needed)
         {
-            // Filter BEFORE paginating: scan bounded window (up to 100 games) to fill the requested page accurately.
-            int needed = p * ps + 1;
-            int offset = 0;
-            const int chunk = 20;
-            var seenGameIds = new HashSet<long>();
-            var allRaw = new List<MatchSummary>();
+            int fetchCount = offset < LcuFullWindowCount
+                ? Math.Min(LcuFullWindowCount - offset, MaxHistoryFilterScanGames - offset)
+                : Math.Min(50, MaxHistoryFilterScanGames - offset);
+            int beg = offset;
+            int end = beg + fetchCount - 1;
+            (List<MatchSummary> batch, string batchSource) =
+                await FetchMatchHistoryBatchAsync(targetPuuid, conn.PlatformId, beg, end, ct).ConfigureAwait(false);
+            if (batch.Count > 0) source = batchSource;
+            if (batch.Count == 0) break;
 
-            while (offset < MaxHistoryFilterScanGames && filtered.Count < needed)
+            foreach (MatchSummary m in batch)
             {
-                int fetchCount = Math.Min(chunk, MaxHistoryFilterScanGames - offset);
-                int beg = offset;
-                int end = beg + fetchCount - 1;
-                (List<MatchSummary> batch, string batchSource) =
-                    await FetchMatchHistoryBatchAsync(targetPuuid, conn.PlatformId, beg, end, ct).ConfigureAwait(false);
-                if (batch.Count > 0) source = batchSource;
-                if (batch.Count == 0) break;
-
-                foreach (MatchSummary m in batch)
-                {
-                    if (!seenGameIds.Add(m.GameId)) continue;
-                    allRaw.Add(m);
-                    if (!MatchesHistoryFilter(m, includeUnfinished, rankedOnly, filterQueueId, resultFilter))
-                        continue;
-                    filtered.Add(m);
-                }
-
-                offset += fetchCount;
-                if (batch.Count < fetchCount) break;
+                if (!seenGameIds.Add(m.GameId)) continue;
+                allRaw.Add(m);
+                if (!MatchesHistoryFilter(m, includeUnfinished, rankedOnly, filterQueueId, resultFilter))
+                    continue;
+                filtered.Add(m);
             }
 
-            if (allRaw.Count > 0)
-                PersistMatchesToCache(allRaw, conn.PlatformId, conn.Puuid);
-
-            hasMore = filtered.Count > p * ps;
-            filtered = filtered.Skip((p - 1) * ps).Take(ps).ToList();
+            offset += fetchCount;
+            if (batch.Count < fetchCount) break;
         }
 
-        var subjectStat = await FetchSinglePlayerStatAsync(targetPuuid, ct).ConfigureAwait(false);
-        bool isSelf = string.Equals(targetPuuid, conn.Puuid, StringComparison.OrdinalIgnoreCase);
-        string? subjectName = isSelf ? conn.GameName : subject?.Split('#')[0];
-        string? subjectTag = isSelf ? conn.TagLine : null;
-        if (string.IsNullOrWhiteSpace(subjectTag) && !string.IsNullOrWhiteSpace(targetPuuid))
+        if (allRaw.Count > 0)
         {
-            var tagMap = await ResolveNamesetsForPuuidsAsync([targetPuuid], ct).ConfigureAwait(false);
-            if (tagMap.TryGetValue(targetPuuid, out var resolved))
-            {
-                if (string.IsNullOrWhiteSpace(subjectName) && resolved.GameName.Length > 0) subjectName = resolved.GameName;
-                if (resolved.TagLine.Length > 0) subjectTag = resolved.TagLine;
-            }
+            CacheFullMatchDetails(allRaw);
+            PersistMatchesToCache(allRaw, conn.PlatformId, conn.Puuid);
         }
 
-        return new MatchHistoryPage(
-            filtered,
-            p,
-            ps,
-            hasMore,
-            targetPuuid,
-            subjectName,
-            subjectTag,
-            subjectStat.SummonerLevel ?? (isSelf ? conn.SummonerLevel : null),
-            conn.PlatformId,
-            subjectStat.SoloRank ?? (isSelf ? conn.SoloRank : null),
-            subjectStat.FlexRank ?? (isSelf ? conn.FlexRank : null),
-            source);
+        bool scanHasMore = filtered.Count > page * pageSize;
+        return (filtered.Skip((page - 1) * pageSize).Take(pageSize).ToList(), scanHasMore, source);
     }
 
     private async Task<(List<MatchSummary> Matches, string Source)> FetchMatchHistoryBatchAsync(
@@ -1398,26 +1574,158 @@ public sealed class LiveBackendService : ILolBackend
         CancellationToken ct)
     {
         int count = Math.Max(1, endIndex - begIndex + 1);
-        try
+
+        // Per rank-analysis discovery: LCU caches per-PUUID using the FIRST requested range and ignores
+        // subsequent begIndex/endIndex. Always request the full 0..49 window once, cache it, and slice locally.
+        if (begIndex <= LcuFullWindowEndIndex)
         {
-            string url = $"/lol-match-history/v1/products/lol/{Uri.EscapeDataString(targetPuuid)}/matches?begIndex={begIndex}&endIndex={endIndex}";
-            string json = await _http.GetJsonAsync(url, BudgetKind.Lcu, cancellationToken: ct).ConfigureAwait(false);
-            var parsed = ParseMatchHistoryResponse(json, targetPuuid, "lcu");
-            if (parsed.Count > 0) return (parsed, "lcu");
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch
-        {
+            (List<MatchSummary> window, string windowSource) = await FetchLcuWindowCachedAsync(targetPuuid, platformId, ct).ConfigureAwait(false);
+            if (window.Count > 0)
+            {
+                if (begIndex >= window.Count)
+                    return ([], windowSource);
+                int sliceEnd = Math.Min(endIndex + 1, window.Count);
+                return (window.GetRange(begIndex, sliceEnd - begIndex), windowSource);
+            }
         }
 
         string? sgpJson = await TryFetchSgpMatchHistoryAsync(targetPuuid, platformId, begIndex, count, ct).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(sgpJson))
-            return (ParseMatchHistoryResponse(sgpJson, targetPuuid, "sgp"), "sgp");
+        {
+            var sgpParsed = ParseMatchHistoryResponse(sgpJson, targetPuuid, "sgp");
+            CacheFullMatchDetails(sgpParsed);
+            return (sgpParsed, "sgp");
+        }
 
         return ([], "lcu");
+    }
+
+    private Task<(List<MatchSummary> Matches, string Source)> FetchLcuWindowCachedAsync(
+        string targetPuuid,
+        string? platformId,
+        CancellationToken ct)
+    {
+        string windowKey = $"{SgpCatalog.StripTencentPrefix(platformId)}|{targetPuuid.ToLowerInvariant()}|0-{LcuFullWindowEndIndex}";
+        if (_lcuWindowCache.TryGet(windowKey, out var cached))
+            return Task.FromResult(cached);
+
+        return _lcuWindowCoalescer.RunAsync(windowKey, async sharedCt =>
+        {
+            if (_lcuWindowCache.TryGet(windowKey, out var secondCheck))
+                return secondCheck;
+
+            try
+            {
+                string url = $"/lol-match-history/v1/products/lol/{Uri.EscapeDataString(targetPuuid)}/matches?begIndex=0&endIndex={LcuFullWindowEndIndex}";
+                string json = await _http.GetJsonAsync(url, BudgetKind.Lcu, cancellationToken: sharedCt).ConfigureAwait(false);
+                var parsed = ParseMatchHistoryResponse(json, targetPuuid, "lcu");
+                if (parsed.Count > 0)
+                {
+                    CacheFullMatchDetails(parsed);
+                    var entry = (parsed, "lcu");
+                    _lcuWindowCache.Set(windowKey, entry);
+                    return entry;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+            }
+
+            return (new List<MatchSummary>(), "lcu");
+        }, ct);
+    }
+
+    private void CacheFullMatchDetails(IReadOnlyList<MatchSummary> matches)
+    {
+        for (int i = 0; i < matches.Count; i++)
+        {
+            MatchSummary m = matches[i];
+            if (m.GameId > 0 && m.Participants.Count >= 2)
+                _matchDetailMemCache.Set(m.GameId, m);
+        }
+    }
+
+    private async Task<List<MatchSummary>> HydrateThinMatchesAsync(
+        List<MatchSummary> matches,
+        string focusPuuid,
+        ConnectionState conn,
+        CancellationToken ct)
+    {
+        var result = new List<MatchSummary>(matches);
+        var missing = new List<(int Index, long GameId)>();
+        string cacheKind = LolDatabase.ResolveKind("matchCache", conn.PlatformId, conn.Puuid);
+
+        // Pass 1: Hot memory cache -> SQLite cache (skip any row that already has >= 2 participants!).
+        for (int i = 0; i < result.Count; i++)
+        {
+            MatchSummary m = result[i];
+            if (m.GameId <= 0 || m.Participants.Count >= 2)
+                continue;
+
+            if (_matchDetailMemCache.TryGet(m.GameId, out MatchSummary? memHit))
+            {
+                result[i] = ProjectMatchSummaryForSubject(memHit, focusPuuid);
+                continue;
+            }
+
+            string? cached = _db.Get(cacheKind, m.GameId.ToString(CultureInfo.InvariantCulture), MatchCacheTtlSeconds);
+            if (!string.IsNullOrWhiteSpace(cached))
+            {
+                try
+                {
+                    MatchSummary? hit = JsonSerializer.Deserialize(cached, LolJsonContext.Default.MatchSummary);
+                    if (hit is not null && hit.Participants.Count >= 2)
+                    {
+                        _matchDetailMemCache.Set(m.GameId, hit);
+                        result[i] = ProjectMatchSummaryForSubject(hit, focusPuuid);
+                        continue;
+                    }
+                }
+                catch (JsonException) { }
+            }
+
+            missing.Add((i, m.GameId));
+        }
+
+        if (missing.Count == 0 || !_http.HasCredentials)
+            return result;
+
+        // Pass 2: Parallel bounded hydration (max 6 concurrent) strictly for uncached thin game IDs.
+        MatchSummary?[] hydrated = await SgpClient.RunBoundedAsync(
+            missing,
+            SgpClient.DefaultMaxHydrateConcurrency,
+            async (entry, token) =>
+            {
+                try
+                {
+                    return await GetMatchDetailAsync(entry.GameId, focusPuuid, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    return null;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    return null;
+                }
+            },
+            ct).ConfigureAwait(false);
+
+        for (int j = 0; j < missing.Count; j++)
+        {
+            if (hydrated[j] is { Participants.Count: >= 2 } detail)
+                result[missing[j].Index] = ProjectMatchSummaryForSubject(detail, focusPuuid);
+        }
+
+        return result;
     }
 
     private static bool MatchesHistoryFilter(
@@ -1446,6 +1754,11 @@ public sealed class LiveBackendService : ILolBackend
         ConnectionState conn = await EnsureConnectedOrRefreshAsync(ct).ConfigureAwait(false);
         string focusPuuid = string.IsNullOrWhiteSpace(subjectPuuid) ? (conn.Puuid ?? "") : subjectPuuid;
 
+        // 1) Hot in-memory cache (0 ms)
+        if (_matchDetailMemCache.TryGet(gameId, out MatchSummary? memHit))
+            return ProjectMatchSummaryForSubject(memHit, focusPuuid);
+
+        // 2) SQLite matchCache
         string cacheKind = LolDatabase.ResolveKind("matchCache", conn.PlatformId, conn.Puuid);
         string? cached = _db.Get(cacheKind, gameId.ToString(CultureInfo.InvariantCulture), MatchCacheTtlSeconds);
         if (!string.IsNullOrWhiteSpace(cached))
@@ -1454,38 +1767,58 @@ public sealed class LiveBackendService : ILolBackend
             {
                 var hit = JsonSerializer.Deserialize(cached, LolJsonContext.Default.MatchSummary);
                 if (hit is not null && hit.Participants.Count >= 2)
+                {
+                    _matchDetailMemCache.Set(gameId, hit);
                     return ProjectMatchSummaryForSubject(hit, focusPuuid);
+                }
             }
             catch (JsonException) { }
         }
 
         if (!_http.HasCredentials) return null;
 
-        try
+        // 3) Coalesced cold fetch so card + deep detail + coplayers share one network request
+        MatchSummary? loaded = await _matchDetailCoalescer.RunAsync(gameId, async sharedCt =>
         {
-            string json = await _http.GetJsonAsync($"/lol-match-history/v1/games/{gameId}", BudgetKind.Lcu, cancellationToken: ct)
-                .ConfigureAwait(false);
-            MatchSummary? parsed = ParseGameObject(json, focusPuuid, "lcu");
-            if (parsed is not null)
-                PersistMatchesToCache([parsed], conn.PlatformId, conn.Puuid);
-            return parsed;
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch
-        {
-            string? sgpJson = await TryFetchSgpMatchEndpointAsync(gameId, conn.PlatformId, details: false, ct, focusPuuid).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(sgpJson))
+            if (_matchDetailMemCache.TryGet(gameId, out MatchSummary? secondCheck))
+                return secondCheck;
+
+            try
             {
-                MatchSummary? parsed = ParseGameObject(sgpJson, focusPuuid, "sgp");
+                string json = await _http.GetJsonAsync($"/lol-match-history/v1/games/{gameId}", BudgetKind.Lcu, cancellationToken: sharedCt)
+                    .ConfigureAwait(false);
+                MatchSummary? parsed = ParseGameObject(json, focusPuuid, "lcu");
                 if (parsed is not null)
+                {
+                    if (parsed.Participants.Count >= 2)
+                        _matchDetailMemCache.Set(gameId, parsed);
                     PersistMatchesToCache([parsed], conn.PlatformId, conn.Puuid);
+                }
                 return parsed;
             }
-            return null;
-        }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                string? sgpJson = await TryFetchSgpMatchEndpointAsync(gameId, conn.PlatformId, details: false, sharedCt, focusPuuid).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(sgpJson))
+                {
+                    MatchSummary? parsed = ParseGameObject(sgpJson, focusPuuid, "sgp");
+                    if (parsed is not null)
+                    {
+                        if (parsed.Participants.Count >= 2)
+                            _matchDetailMemCache.Set(gameId, parsed);
+                        PersistMatchesToCache([parsed], conn.PlatformId, conn.Puuid);
+                    }
+                    return parsed;
+                }
+                return null;
+            }
+        }, ct).ConfigureAwait(false);
+
+        return loaded is null ? null : ProjectMatchSummaryForSubject(loaded, focusPuuid);
     }
 
     public async Task<MatchTimeline?> GetMatchTimelineAsync(long gameId, string? selfPuuid = null, CancellationToken ct = default)
@@ -1643,49 +1976,105 @@ public sealed class LiveBackendService : ILolBackend
         bool hasTag = hash > 0 && hash < trimmed.Length - 1;
         string namePart = hasTag ? trimmed[..hash].Trim() : trimmed;
         string tagPart = hasTag ? trimmed[(hash + 1)..].Trim() : "";
-        var candidates = new List<SummonerSearchCandidate>();
-        var seenPuuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        void AddCandidate(SummonerSearchCandidate c)
-        {
-            if (string.IsNullOrWhiteSpace(c.Puuid) || !seenPuuids.Add(c.Puuid)) return;
-            candidates.Add(c);
-        }
 
         if (trimmed.Length == 0)
-            return new SummonerSearchResult(trimmed, false, false, "empty", null, candidates);
+            return new SummonerSearchResult(trimmed, false, false, "empty", null, []);
 
         ConnectionState conn = await EnsureConnectedOrRefreshAsync(ct).ConfigureAwait(false);
         string searchType = IsUuidLike(trimmed) ? "puuid" : hasTag ? "exact" : "fuzzy";
+        string platformKey = SgpCatalog.StripTencentPrefix(conn.PlatformId);
+        string cacheKey = $"{platformKey}|{trimmed.ToLowerInvariant()}";
 
-        if (_http.HasCredentials)
+        // 1) Hot in-memory cache fast path (0 ms)
+        if (_searchHotCache.TryGet(cacheKey, out SummonerSearchResult? hotHit))
+            return hotHit;
+
+        // 2) Local self identity fast path (0 ms, zero network)
+        if (conn.Status == ConnectionStatus.Connected && !string.IsNullOrWhiteSpace(conn.Puuid))
         {
-            if (searchType == "puuid")
+            bool matchesSelf = string.Equals(trimmed, conn.Puuid, StringComparison.OrdinalIgnoreCase) ||
+                               (hasTag && string.Equals(trimmed, conn.RiotId, StringComparison.OrdinalIgnoreCase));
+            if (matchesSelf)
             {
-                var found = await TryLookupSummonerByPuuidAsync(trimmed, ct).ConfigureAwait(false);
-                if (found is not null) AddCandidate(found);
+                string selfServer = SgpCatalog.StripTencentPrefix(conn.PlatformId);
+                SummonerRegionProbe? selfProbe = selfServer.Length > 0
+                    ? new SummonerRegionProbe(selfServer, [new RegionProbeStep(selfServer, true)])
+                    : null;
+                var selfCandidate = new SummonerSearchCandidate(
+                    conn.GameName ?? namePart,
+                    conn.TagLine ?? tagPart,
+                    conn.Puuid,
+                    selfServer.Length > 0 ? selfServer : conn.PlatformId,
+                    conn.SummonerLevel,
+                    conn.SoloRank,
+                    conn.FlexRank);
+                var selfResult = new SummonerSearchResult(trimmed, hasTag, false, searchType, selfProbe, [selfCandidate]);
+                _puuidByRiotIdCache.Set(selfCandidate.RiotId, conn.Puuid);
+                _searchHotCache.Set(cacheKey, selfResult);
+                return selfResult;
             }
-            else
+        }
+
+        // 3) Coalesced lookup + parallel bounded cross-region SGP probe with early-win cancellation
+        return await _searchCoalescer.RunAsync(cacheKey, async sharedCt =>
+        {
+            if (_searchHotCache.TryGet(cacheKey, out SummonerSearchResult? secondCheck))
+                return secondCheck;
+
+            var candidates = new List<SummonerSearchCandidate>();
+            var seenPuuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void AddCandidate(SummonerSearchCandidate c)
             {
-                // 1) Riot Client helper alias lookup (/player-account/aliases/v1/lookup)
-                foreach (SummonerSearchCandidate aliasHit in await TryLookupRiotClientAliasesAsync(namePart, hasTag ? tagPart : null, conn.PlatformId, ct).ConfigureAwait(false))
-                    AddCandidate(aliasHit);
+                if (string.IsNullOrWhiteSpace(c.Puuid) || !seenPuuids.Add(c.Puuid)) return;
+                candidates.Add(c);
+            }
 
-                // 2) LCU direct summoner lookup (strictly verifies gameName/tagLine!)
-                var direct = await TryLookupSummonerByNameAsync(trimmed, ct).ConfigureAwait(false);
-                if (direct is not null) AddCandidate(direct);
-
-                // 3) Batch alias lookup (/lol-summoner/v1/summoners/aliases) when exact Riot ID provided and not yet found
-                if (hasTag && candidates.Count == 0)
+            if (_http.HasCredentials)
+            {
+                if (searchType == "puuid")
                 {
-                    var batchHit = await TryLookupSummonerAliasesBatchAsync(namePart, tagPart, conn.PlatformId, ct).ConfigureAwait(false);
-                    if (batchHit is not null) AddCandidate(batchHit);
+                    var found = await TryLookupSummonerByPuuidAsync(trimmed, sharedCt).ConfigureAwait(false);
+                    if (found is not null) AddCandidate(found);
                 }
-
-                // 4) Local friends list fuzzy match
-                try
+                else if (hasTag)
                 {
-                    var friends = await GetFriendsAsync(ct).ConfigureAwait(false);
+                    // Exact Name#Tag fast path: Riot Client alias lookup works cross-region via loopback.
+                    // Avoid firing GetFriendsAsync (3 LCU requests!) when exact lookup succeeds.
+                    foreach (SummonerSearchCandidate aliasHit in await TryLookupRiotClientAliasesAsync(namePart, tagPart, conn.PlatformId, sharedCt).ConfigureAwait(false))
+                        AddCandidate(aliasHit);
+
+                    if (candidates.Count == 0)
+                    {
+                        var directTask = TryLookupSummonerByNameAsync(trimmed, sharedCt);
+                        var batchTask = TryLookupSummonerAliasesBatchAsync(namePart, tagPart, conn.PlatformId, sharedCt);
+                        await Task.WhenAll(directTask, batchTask).ConfigureAwait(false);
+                        if (await directTask.ConfigureAwait(false) is { } direct) AddCandidate(direct);
+                        if (await batchTask.ConfigureAwait(false) is { } batchHit) AddCandidate(batchHit);
+                    }
+
+                    if (candidates.Count == 0)
+                    {
+                        foreach (var localHit in SearchLocalArchiveCandidates(trimmed, conn, limit: 6))
+                            AddCandidate(localHit);
+                    }
+                }
+                else
+                {
+                    // Fuzzy lookup (no #tag): run alias, direct, and cached friends concurrently + local SQLite encounters immediately.
+                    var aliasTask = TryLookupRiotClientAliasesAsync(namePart, null, conn.PlatformId, sharedCt);
+                    var directTask = TryLookupSummonerByNameAsync(trimmed, sharedCt);
+                    var friendsTask = GetFriendsCachedForSearchAsync(sharedCt);
+                    var localEncounters = SearchLocalArchiveCandidates(trimmed, conn, limit: 6);
+
+                    await Task.WhenAll(aliasTask, directTask, friendsTask).ConfigureAwait(false);
+
+                    foreach (SummonerSearchCandidate aliasHit in await aliasTask.ConfigureAwait(false))
+                        AddCandidate(aliasHit);
+                    if (await directTask.ConfigureAwait(false) is { } direct)
+                        AddCandidate(direct);
+
+                    var friends = await friendsTask.ConfigureAwait(false);
                     foreach (FriendRecord f in friends.Friends)
                     {
                         if (f.RiotId.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
@@ -1694,76 +2083,192 @@ public sealed class LiveBackendService : ILolBackend
                             AddCandidate(new SummonerSearchCandidate(f.GameName, f.GameTag, f.Puuid, conn.PlatformId));
                         }
                     }
-                }
-                catch (OperationCanceledException) { throw; }
-                catch { }
-            }
 
-            // 5) Backfill missing TagLine via Riot Client namesets-for-puuids
-            var missingTags = candidates.Where(c => string.IsNullOrWhiteSpace(c.TagLine)).Select(c => c.Puuid).ToList();
-            if (missingTags.Count > 0)
-            {
-                var resolvedTags = await ResolveNamesetsForPuuidsAsync(missingTags, ct).ConfigureAwait(false);
-                for (int i = 0; i < candidates.Count; i++)
+                    foreach (var encHit in localEncounters)
+                        AddCandidate(encHit);
+                }
+
+                // Backfill missing TagLine via Riot Client namesets-for-puuids
+                var missingTags = candidates.Where(c => string.IsNullOrWhiteSpace(c.TagLine)).Select(c => c.Puuid).ToList();
+                if (missingTags.Count > 0)
                 {
-                    if (string.IsNullOrWhiteSpace(candidates[i].TagLine) &&
-                        resolvedTags.TryGetValue(candidates[i].Puuid, out var r))
+                    var resolvedTags = await ResolveNamesetsForPuuidsAsync(missingTags, sharedCt).ConfigureAwait(false);
+                    for (int i = 0; i < candidates.Count; i++)
                     {
-                        candidates[i] = candidates[i] with
+                        if (string.IsNullOrWhiteSpace(candidates[i].TagLine) &&
+                            resolvedTags.TryGetValue(candidates[i].Puuid, out var r))
                         {
-                            GameName = candidates[i].GameName.Length > 0 ? candidates[i].GameName : r.GameName,
-                            TagLine = r.TagLine
-                        };
+                            candidates[i] = candidates[i] with
+                            {
+                                GameName = candidates[i].GameName.Length > 0 ? candidates[i].GameName : r.GameName,
+                                TagLine = r.TagLine
+                            };
+                        }
                     }
                 }
             }
-        }
+            else
+            {
+                // Offline/local-only archive fallback (0 ms SQLite)
+                foreach (var encHit in SearchLocalArchiveCandidates(trimmed, conn, limit: 6))
+                    AddCandidate(encHit);
+            }
 
-        // 6) 8-server Tencent SGP probe when we have a PUUID and an RSO Bearer token.
-        SummonerRegionProbe? regionProbe = null;
-        if (_http.HasCredentials && candidates.Count > 0)
-        {
-            string? token = await TryFetchRsoAccessTokenAsync(ct).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(token))
+            // Cross-region SGP probe: check TTL-cached located server first (0 ms!), otherwise
+            // probe priority server first and fan out remaining shards in parallel with early-win cancellation.
+            SummonerRegionProbe? regionProbe = null;
+            if (_http.HasCredentials && candidates.Count > 0)
             {
                 string probePuuid = candidates[0].Puuid;
-                var probed = new List<RegionProbeStep>(SgpCatalog.SubServers.Count);
-                string? located = null;
-                foreach (string subId in SgpCatalog.ProbeOrder(conn.PlatformId))
+                if (_locatedSgpTtlCache.TryGet(probePuuid, out string? cachedLocated))
                 {
-                    string? url = SgpCatalog.BuildSummonerPuuidsUrl(subId);
-                    if (url is null) continue;
-                    bool found = false;
-                    try
+                    candidates[0] = candidates[0] with { SgpServerId = cachedLocated };
+                    regionProbe = new SummonerRegionProbe(cachedLocated, [new RegionProbeStep(cachedLocated, true)]);
+                }
+                else
+                {
+                    string? token = await TryFetchRsoAccessTokenAsync(sharedCt).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(token))
                     {
+                        string? legacyLocated;
+                        lock (_stateGate) _locatedSgpByPuuid.TryGetValue(probePuuid, out legacyLocated);
+                        IReadOnlyList<string> probeOrder = SgpCatalog.FallbackProbeOrder(legacyLocated, conn.PlatformId);
                         string body = $"[\"{JsonEscape(probePuuid)}\"]";
-                        string resp = await _http.PostBearerUrlAsync(url, token, body, BudgetKind.Remote, cancellationToken: ct)
-                            .ConfigureAwait(false);
-                        found = resp.Contains(probePuuid, StringComparison.OrdinalIgnoreCase);
-                    }
-                    catch (OperationCanceledException) { throw; }
-                    catch { }
 
-                    probed.Add(new RegionProbeStep(subId, found));
-                    if (found && located is null)
-                    {
-                        located = subId;
-                        lock (_stateGate) _locatedSgpByPuuid[probePuuid] = subId;
-                        candidates[0] = candidates[0] with { SgpServerId = subId };
-                        break;
+                        SgpProbeResult<string> probe = await SgpClient.ProbeServersAsync(
+                            probeOrder,
+                            async (subId, probeCt) =>
+                            {
+                                string? url = SgpCatalog.BuildSummonerPuuidsUrl(subId);
+                                if (url is null) return (false, (string?)null);
+                                string resp = await _http.PostBearerUrlAsync(
+                                        url,
+                                        token,
+                                        body,
+                                        BudgetKind.Remote,
+                                        timeout: SgpClient.DefaultProbeTimeout,
+                                        cancellationToken: probeCt)
+                                    .ConfigureAwait(false);
+                                bool found = resp.Contains(probePuuid, StringComparison.OrdinalIgnoreCase);
+                                return (found, found ? subId : null);
+                            },
+                            maxConcurrency: OriginBudget.GetLimit(BudgetKind.Remote),
+                            perProbeTimeout: SgpClient.DefaultProbeTimeout,
+                            cancellationToken: sharedCt).ConfigureAwait(false);
+
+                        if (probe.LocatedServerId is { } located)
+                        {
+                            RememberLocatedSgpServer(probePuuid, located);
+                            candidates[0] = candidates[0] with { SgpServerId = located };
+                        }
+                        regionProbe = new SummonerRegionProbe(probe.LocatedServerId, probe.ProbedSteps);
                     }
                 }
-                regionProbe = new SummonerRegionProbe(located, probed);
             }
+
+            foreach (SummonerSearchCandidate c in candidates)
+            {
+                if (!string.IsNullOrWhiteSpace(c.Puuid) && !string.IsNullOrWhiteSpace(c.GameName) && !string.IsNullOrWhiteSpace(c.TagLine))
+                    _puuidByRiotIdCache.Set(c.RiotId, c.Puuid);
+            }
+
+            var result = new SummonerSearchResult(
+                trimmed,
+                hasTag,
+                RequiresTag: !hasTag && searchType == "fuzzy" && candidates.Count == 0,
+                searchType,
+                regionProbe,
+                candidates);
+
+            if (_http.HasCredentials)
+            {
+                TimeSpan ttl = candidates.Count > 0 ? SgpClient.DefaultHotCacheTtl : EmptySearchCacheTtl;
+                _searchHotCache.Set(cacheKey, result, ttl);
+            }
+            return result;
+        }, ct).ConfigureAwait(false);
+    }
+
+    private void RememberLocatedSgpServer(string puuid, string serverId)
+    {
+        if (string.IsNullOrWhiteSpace(puuid) || string.IsNullOrWhiteSpace(serverId)) return;
+        _locatedSgpTtlCache.Set(puuid, serverId);
+        lock (_stateGate) _locatedSgpByPuuid[puuid] = serverId;
+    }
+
+    private string? GetCachedLocatedSgpServer(string? puuid)
+    {
+        if (string.IsNullOrWhiteSpace(puuid)) return null;
+        if (_locatedSgpTtlCache.TryGet(puuid, out string? cached))
+            return cached;
+        lock (_stateGate)
+            return _locatedSgpByPuuid.TryGetValue(puuid, out string? legacy) ? legacy : null;
+    }
+
+    private async Task<FriendToolsSnapshot> GetFriendsCachedForSearchAsync(CancellationToken ct)
+    {
+        long nowMs = Environment.TickCount64;
+        lock (_friendsCacheGate)
+        {
+            if (_friendsMemCache is { } cached && nowMs - cached.FetchedAtMs < (long)FriendsSearchCacheTtl.TotalMilliseconds)
+                return cached.Snapshot;
         }
 
-        return new SummonerSearchResult(
-            trimmed,
-            hasTag,
-            RequiresTag: !hasTag && searchType == "fuzzy" && candidates.Count == 0,
-            searchType,
-            regionProbe,
-            candidates);
+        try
+        {
+            FriendToolsSnapshot snap = await GetFriendsAsync(ct).ConfigureAwait(false);
+            lock (_friendsCacheGate)
+                _friendsMemCache = (Environment.TickCount64, snap);
+            return snap;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return new FriendToolsSnapshot([], []);
+        }
+    }
+
+    private List<SummonerSearchCandidate> SearchLocalArchiveCandidates(string query, ConnectionState conn, int limit)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return [];
+        try
+        {
+            string cacheKind = LolDatabase.ResolveKind("matchCache", conn.PlatformId, conn.Puuid);
+            var rows = _db.ListByKind(cacheKind, 40);
+            var encounters = new List<EncounterRecord>();
+            foreach (var (_, value, _) in rows)
+            {
+                MatchSummary? match = null;
+                try { match = JsonSerializer.Deserialize(value, LolJsonContext.Default.MatchSummary); }
+                catch (JsonException) { }
+                if (match is null || match.GameId <= 0) continue;
+                foreach (MatchParticipant part in match.Participants)
+                {
+                    if (part.IsBot || string.IsNullOrWhiteSpace(part.Puuid)) continue;
+                    if (!string.IsNullOrEmpty(conn.Puuid) && string.Equals(part.Puuid, conn.Puuid, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    encounters.Add(new EncounterRecord(
+                        match.GameId, part.Puuid, part.GameName, part.TagLine ?? "",
+                        part.ChampionId, part.ChampionName, part.Side, match.Result, match.PlayedAt));
+                }
+            }
+
+            IReadOnlyList<LocalPlayerHit> hits = LocalPlayerSearch.Search(query, encounters, [], limit);
+            return hits.Select(h =>
+            {
+                int sep = h.RiotId.IndexOf('#');
+                string gn = sep > 0 ? h.RiotId[..sep] : h.RiotId;
+                string tl = sep > 0 && sep < h.RiotId.Length - 1 ? h.RiotId[(sep + 1)..] : "";
+                return new SummonerSearchCandidate(gn, tl, h.Puuid, GetCachedLocatedSgpServer(h.Puuid) ?? conn.PlatformId);
+            }).ToList();
+        }
+        catch
+        {
+            return [];
+        }
     }
 
     public async Task<IReadOnlyList<PlayerStatSummary>> GetPlayerStatsAsync(IReadOnlyList<string> puuids, CancellationToken ct = default)
@@ -3312,7 +3817,17 @@ public sealed class LiveBackendService : ILolBackend
         if (conn.Status != ConnectionStatus.Connected || !_http.HasCredentials)
             return [];
 
-        return await _automation.TickAsync(Config.Automation, conn.Phase, _http, ct).ConfigureAwait(false);
+        IReadOnlyDictionary<int, double>? aramWinRates = null;
+        if (Config.Automation.AramAutoTrade && string.Equals(conn.Phase, "ChampSelect", StringComparison.OrdinalIgnoreCase))
+        {
+            var balMap = PeekAramBalanceAndRefreshIfStale();
+            if (balMap.Count > 0)
+            {
+                // Optional win-rate lookup hook stays empty when OP.GG balance only holds modifiers.
+                aramWinRates = null;
+            }
+        }
+        return await _automation.TickAsync(Config.Automation, conn.Phase, _http, ct, aramWinRates).ConfigureAwait(false);
     }
 
     public IReadOnlyList<ClientLaunchEntry> GetClientInstallations() => _launcher.DiscoverInstallations();
@@ -3478,33 +3993,43 @@ public sealed class LiveBackendService : ILolBackend
         catch { return ""; }
     }
 
-    private async Task<string?> TryFetchRsoAccessTokenAsync(CancellationToken ct)
+    private Task<string?> TryFetchRsoAccessTokenAsync(CancellationToken ct)
     {
         long nowTicks = Stopwatch.GetTimestamp();
         lock (_rsoTokenGate)
         {
             if (!string.IsNullOrWhiteSpace(_cachedRsoToken) && nowTicks - _cachedRsoTokenAtTicks < RsoTokenTtlTicks)
-                return _cachedRsoToken;
+                return Task.FromResult<string?>(_cachedRsoToken);
         }
 
-        try
+        return _rsoTokenCoalescer.RunAsync("rso", async sharedCt =>
         {
-            string raw = await _http.GetJsonAsync("/lol-rso-auth/v1/authorization/access-token", BudgetKind.Lcu, cancellationToken: ct)
-                .ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(raw);
-            string? token = NullIfEmpty(GetString(doc.RootElement, "token"));
-            if (!string.IsNullOrWhiteSpace(token))
+            long recheckTicks = Stopwatch.GetTimestamp();
+            lock (_rsoTokenGate)
             {
-                lock (_rsoTokenGate)
-                {
-                    _cachedRsoToken = token;
-                    _cachedRsoTokenAtTicks = Stopwatch.GetTimestamp();
-                }
+                if (!string.IsNullOrWhiteSpace(_cachedRsoToken) && recheckTicks - _cachedRsoTokenAtTicks < RsoTokenTtlTicks)
+                    return _cachedRsoToken;
             }
-            return token;
-        }
-        catch (OperationCanceledException) { throw; }
-        catch { return null; }
+
+            try
+            {
+                string raw = await _http.GetJsonAsync("/lol-rso-auth/v1/authorization/access-token", BudgetKind.Lcu, cancellationToken: sharedCt)
+                    .ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(raw);
+                string? token = NullIfEmpty(GetString(doc.RootElement, "token"));
+                if (!string.IsNullOrWhiteSpace(token))
+                {
+                    lock (_rsoTokenGate)
+                    {
+                        _cachedRsoToken = token;
+                        _cachedRsoTokenAtTicks = Stopwatch.GetTimestamp();
+                    }
+                }
+                return token;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { return null; }
+        }, ct);
     }
 
     private async Task<string?> TryFetchSgpMatchHistoryAsync(string puuid, string? platformId, int start, int count, CancellationToken ct)
@@ -3512,25 +4037,33 @@ public sealed class LiveBackendService : ILolBackend
         string? token = await TryFetchRsoAccessTokenAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(token)) return null;
 
-        string? located;
-        lock (_stateGate) _locatedSgpByPuuid.TryGetValue(puuid, out located);
+        string? located = GetCachedLocatedSgpServer(puuid);
+        IReadOnlyList<string> order = SgpCatalog.FallbackProbeOrder(located, platformId);
 
-        foreach (string subId in SgpCatalog.FallbackProbeOrder(located, platformId))
-        {
-            string? url = SgpCatalog.BuildPlayerMatchHistoryUrl(subId, puuid, start, count);
-            if (url is null) continue;
-            try
+        SgpProbeResult<string> probe = await SgpClient.ProbeServersAsync(
+            order,
+            async (subId, probeCt) =>
             {
-                string resp = await _http.GetBearerUrlAsync(url, token, BudgetKind.Remote, cancellationToken: ct)
+                string? url = SgpCatalog.BuildPlayerMatchHistoryUrl(subId, puuid, start, count);
+                if (url is null) return (false, (string?)null);
+                string resp = await _http.GetBearerUrlAsync(
+                        url,
+                        token,
+                        BudgetKind.Remote,
+                        timeout: SgpClient.DefaultProbeTimeout,
+                        cancellationToken: probeCt)
                     .ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(resp))
-                {
-                    lock (_stateGate) _locatedSgpByPuuid[puuid] = subId;
-                    return resp;
-                }
-            }
-            catch (OperationCanceledException) { throw; }
-            catch { }
+                bool ok = !string.IsNullOrWhiteSpace(resp);
+                return (ok, ok ? resp : null);
+            },
+            maxConcurrency: OriginBudget.GetLimit(BudgetKind.Remote),
+            perProbeTimeout: SgpClient.DefaultProbeTimeout,
+            cancellationToken: ct).ConfigureAwait(false);
+
+        if (probe.LocatedServerId is { } server && !string.IsNullOrWhiteSpace(probe.Value))
+        {
+            RememberLocatedSgpServer(puuid, server);
+            return probe.Value;
         }
         return null;
     }
@@ -3540,66 +4073,56 @@ public sealed class LiveBackendService : ILolBackend
         string? token = await TryFetchRsoAccessTokenAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(token)) return null;
 
-        string? located = null;
-        if (!string.IsNullOrWhiteSpace(subjectPuuid))
-        {
-            lock (_stateGate) _locatedSgpByPuuid.TryGetValue(subjectPuuid, out located);
-        }
+        string? located = GetCachedLocatedSgpServer(subjectPuuid);
+        IReadOnlyList<string> order = SgpCatalog.FallbackProbeOrder(located, platformId);
 
-        foreach (string subId in SgpCatalog.FallbackProbeOrder(located, platformId))
-        {
-            string? url = details
-                ? SgpCatalog.BuildMatchDetailsUrl(subId, gameId)
-                : SgpCatalog.BuildMatchSummaryUrl(subId, gameId);
-            if (url is null) continue;
-            try
+        SgpProbeResult<string> probe = await SgpClient.ProbeServersAsync(
+            order,
+            async (subId, probeCt) =>
             {
-                string resp = await _http.GetBearerUrlAsync(url, token, BudgetKind.Remote, cancellationToken: ct)
+                string? url = details
+                    ? SgpCatalog.BuildMatchDetailsUrl(subId, gameId)
+                    : SgpCatalog.BuildMatchSummaryUrl(subId, gameId);
+                if (url is null) return (false, (string?)null);
+                string resp = await _http.GetBearerUrlAsync(
+                        url,
+                        token,
+                        BudgetKind.Remote,
+                        timeout: SgpClient.DefaultProbeTimeout,
+                        cancellationToken: probeCt)
                     .ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(resp)) return resp;
-            }
-            catch (OperationCanceledException) { throw; }
-            catch { }
+                bool ok = !string.IsNullOrWhiteSpace(resp);
+                return (ok, ok ? resp : null);
+            },
+            maxConcurrency: OriginBudget.GetLimit(BudgetKind.Remote),
+            perProbeTimeout: SgpClient.DefaultProbeTimeout,
+            cancellationToken: ct).ConfigureAwait(false);
+
+        if (probe.LocatedServerId is { } server && !string.IsNullOrWhiteSpace(probe.Value))
+        {
+            if (!string.IsNullOrWhiteSpace(subjectPuuid))
+                RememberLocatedSgpServer(subjectPuuid, server);
+            return probe.Value;
         }
         return null;
     }
 
     private async Task<PlayerStatSummary> FetchSinglePlayerStatAsync(string puuid, CancellationToken ct)
     {
-        int? level = null;
-        RankQueueSummary? solo = null;
-        RankQueueSummary? flex = null;
+        // Fetch summoner profile (level + identity fallback) and ranked stats concurrently.
+        Task<(int? Level, string? GameName, string? TagLine, int? IconId)> profileTask = FetchSummonerProfileAsync(puuid, ct);
+        Task<(RankQueueSummary? Solo, RankQueueSummary? Flex, bool Failed)> rankTask = FetchRawRankedStatsAsync(puuid, ct);
+        await Task.WhenAll(profileTask, rankTask).ConfigureAwait(false);
 
-        try
-        {
-            string sumJson = await _http.GetJsonAsync($"/lol-summoner/v1/summoners-by-puuid-cached/{Uri.EscapeDataString(puuid)}", BudgetKind.Profiles, cancellationToken: ct)
-                .ConfigureAwait(false);
-            using var doc = JsonDocument.Parse(sumJson);
-            level = GetNullableInt32(doc.RootElement, "summonerLevel");
-        }
-        catch (OperationCanceledException) { throw; }
-        catch { }
-
-        bool rankedFailed = false;
-        try
-        {
-            string rankJson = await _http.GetJsonAsync($"/lol-ranked/v1/ranked-stats/{Uri.EscapeDataString(puuid)}", BudgetKind.Profiles, cancellationToken: ct)
-                .ConfigureAwait(false);
-            (solo, flex) = ParseRankedStats(rankJson);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch { rankedFailed = true; }
+        var prof = await profileTask.ConfigureAwait(false);
+        (RankQueueSummary? solo, RankQueueSummary? flex, bool rankedFailed) = await rankTask.ConfigureAwait(false);
 
         // Same-region graceful fallback via leagues-ledge dual-token SGP endpoint when LCU ranked-stats fails.
         if (rankedFailed || (solo is null && flex is null))
         {
             string? platformId;
-            string? located;
-            lock (_stateGate)
-            {
-                platformId = _connection.PlatformId;
-                _locatedSgpByPuuid.TryGetValue(puuid, out located);
-            }
+            lock (_stateGate) platformId = _connection.PlatformId;
+            string? located = GetCachedLocatedSgpServer(puuid);
 
             string currentSub = SgpCatalog.StripTencentPrefix(platformId);
             bool sameRegion = currentSub.Length > 0 &&
@@ -3621,7 +4144,60 @@ public sealed class LiveBackendService : ILolBackend
             }
         }
 
-        return new PlayerStatSummary(puuid, level, solo, flex);
+        return new PlayerStatSummary(puuid, prof.Level, solo, flex, prof.GameName, prof.TagLine, prof.IconId);
+    }
+
+    private async Task<(int? Level, string? GameName, string? TagLine, int? IconId)> FetchSummonerProfileAsync(string puuid, CancellationToken ct)
+    {
+        try
+        {
+            string sumJson = await _http.GetJsonAsync($"/lol-summoner/v1/summoners-by-puuid-cached/{Uri.EscapeDataString(puuid)}", BudgetKind.Profiles, cancellationToken: ct)
+                .ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(sumJson);
+            JsonElement root = doc.RootElement;
+            string gName = FirstNonEmpty(
+                GetString(root, "gameName"),
+                GetString(root, "displayName"),
+                GetString(root, "summonerName"),
+                GetString(root, "internalName"));
+            string tag = FirstNonEmpty(GetString(root, "tagLine"), GetString(root, "gameTag"));
+            int icon = (int)GetInt64(root, "profileIconId");
+            return (
+                GetNullableInt32(root, "summonerLevel"),
+                gName.Length > 0 ? gName : null,
+                tag.Length > 0 ? tag : null,
+                icon > 0 ? icon : null);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { return (null, null, null, null); }
+    }
+
+    private static bool IsPlaceholderPlayerName(string? name) =>
+        string.IsNullOrWhiteSpace(name) ||
+        string.Equals(name, "未知玩家", StringComparison.Ordinal) ||
+        IsUuidLike(name);
+
+    private static string FirstNonEmpty(params ReadOnlySpan<string?> values)
+    {
+        foreach (string? v in values)
+        {
+            if (!string.IsNullOrWhiteSpace(v))
+                return v.Trim();
+        }
+        return "";
+    }
+
+    private async Task<(RankQueueSummary? Solo, RankQueueSummary? Flex, bool Failed)> FetchRawRankedStatsAsync(string puuid, CancellationToken ct)
+    {
+        try
+        {
+            string rankJson = await _http.GetJsonAsync($"/lol-ranked/v1/ranked-stats/{Uri.EscapeDataString(puuid)}", BudgetKind.Profiles, cancellationToken: ct)
+                .ConfigureAwait(false);
+            var (solo, flex) = ParseRankedStats(rankJson);
+            return (solo, flex, false);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { return (null, null, true); }
     }
 
     private async Task<string> ResolveSubjectPuuidAsync(string? subject, ConnectionState conn, CancellationToken ct)
@@ -3635,8 +4211,18 @@ public sealed class LiveBackendService : ILolBackend
             string.Equals(trimmed, conn.GameName, StringComparison.OrdinalIgnoreCase))
             return conn.Puuid ?? "";
 
+        if (_puuidByRiotIdCache.TryGet(trimmed, out string? cachedPuuid))
+            return cachedPuuid;
+
         var found = await TryLookupSummonerByNameAsync(trimmed, ct).ConfigureAwait(false);
-        return found?.Puuid ?? "";
+        if (found is { Puuid.Length: > 0 })
+        {
+            _puuidByRiotIdCache.Set(trimmed, found.Puuid);
+            if (!string.IsNullOrWhiteSpace(found.TagLine))
+                _puuidByRiotIdCache.Set(found.RiotId, found.Puuid);
+            return found.Puuid;
+        }
+        return "";
     }
 
     private async Task<SummonerSearchCandidate?> TryLookupSummonerByPuuidAsync(string puuid, CancellationToken ct)
@@ -5951,6 +6537,325 @@ public sealed class LiveBackendService : ILolBackend
             ? d
             : 0.0;
 
+    // ---- v4.1 Full Feature Suite (A1–A4, B5–B7, C8–C11) ----
+
+    public Task<IReadOnlyList<ChampionSkinEntry>> GetChampionSkinsAsync(int championId, CancellationToken ct = default)
+        => LcuPersonalizeClient.GetChampionSkinsAsync(_http, championId, ct);
+
+    public Task<ClientActionResult> SetProfileBackgroundAsync(int skinId, CancellationToken ct = default)
+        => LcuPersonalizeClient.SetProfileBackgroundAsync(_http, skinId, ct);
+
+    public Task<ChatPresenceState?> GetMyPresenceAsync(CancellationToken ct = default)
+        => LcuPersonalizeClient.GetMyPresenceAsync(_http, ct);
+
+    public Task<ClientActionResult> UpdateMyPresenceAsync(ChatPresenceState state, CancellationToken ct = default)
+        => LcuPersonalizeClient.UpdateMyPresenceAsync(_http, state, ct);
+
+    public Task<ClientActionResult> CustomizeProfileAsync(ProfileCustomizeRequest request, CancellationToken ct = default)
+        => LcuPersonalizeClient.CustomizeProfileAsync(_http, request, ct);
+
+    public Task<ClientActionResult> ApplyRunePageAsync(BuildRuneSet runes, string championName, CancellationToken ct = default)
+        => LcuPersonalizeClient.ApplyRunePageAsync(_http, runes, championName, ct);
+
+    public Task<ClientActionResult> ApplySummonerSpellsAsync(int spell1Id, int spell2Id, bool flashOnD, CancellationToken ct = default)
+        => LcuPersonalizeClient.ApplySummonerSpellsAsync(_http, spell1Id, spell2Id, flashOnD, ct);
+
+    public Task<IReadOnlyList<LootItemSummary>> GetLootItemsAsync(CancellationToken ct = default)
+        => LcuLootAndLobbyClient.GetLootItemsAsync(_http, ct);
+
+    public async Task<ClientActionResult> ExecuteDisenchantPlanAsync(LootDisenchantPlan plan, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (plan.Items.Count == 0)
+            return new ClientActionResult(false, "当前分解计划为空");
+
+        int okUnits = 0;
+        var errors = new List<string>();
+        foreach (LootDisenchantPlanItem item in plan.Items)
+        {
+            ct.ThrowIfCancellationRequested();
+            ClientActionResult r = await LcuLootAndLobbyClient
+                .CraftRecipeAsync(_http, item.RecipeName, item.LootId, item.RepeatCount, ct)
+                .ConfigureAwait(false);
+            if (r.Ok) okUnits += item.RepeatCount;
+            else errors.Add($"{item.LootName}: {r.Message}");
+        }
+
+        if (errors.Count == 0)
+            return new ClientActionResult(true, $"已完成分解 {okUnits} 件战利品（预计 +{plan.TotalBlueEssence} 蓝精萃 / +{plan.TotalOrangeEssence} 橙精萃）");
+
+        if (okUnits == 0)
+            return new ClientActionResult(false, errors[0], string.Join("；", errors));
+
+        return new ClientActionResult(false, $"已分解 {okUnits} 件，{errors.Count} 项失败", string.Join("；", errors));
+    }
+
+    public Task<ClientActionResult> OpenLootBoxAsync(string lootName, string recipeName, int repeat = 1, CancellationToken ct = default)
+        => LcuLootAndLobbyClient.CraftRecipeAsync(_http, recipeName, lootName, repeat, ct);
+
+    public Task<(int CurrentBe, IReadOnlyList<StoreChampionOffer> Offers)> GetStoreChampionOffersAsync(CancellationToken ct = default)
+        => LcuLootAndLobbyClient.GetStoreChampionOffersAsync(_http, ct);
+
+    public Task<ClientActionResult> Create5v5PracticeToolAsync(string? lobbyName = null, CancellationToken ct = default)
+        => LcuLootAndLobbyClient.Create5v5PracticeToolAsync(_http, lobbyName ?? "LolDesktop 5v5 训练营", ct);
+
+    public async Task<IReadOnlyList<InhousePlayerEntry>> GetInhouseRosterAsync(CancellationToken ct = default)
+    {
+        var lobbyMembers = await LcuLootAndLobbyClient.GetCustomLobbyPuuidsAsync(_http, ct).ConfigureAwait(false);
+        if (lobbyMembers.Count == 0) return [];
+
+        List<string> puuids = lobbyMembers.Select(m => m.Puuid).ToList();
+        IReadOnlyList<PlayerStatSummary> stats = await GetPlayerStatsAsync(puuids, ct).ConfigureAwait(false);
+        var statMap = stats.ToDictionary(s => s.Puuid, StringComparer.OrdinalIgnoreCase);
+
+        var roster = new List<InhousePlayerEntry>(lobbyMembers.Count);
+        foreach ((string puuid, string riotId, _) in lobbyMembers)
+        {
+            RankQueueSummary? rank = null;
+            if (statMap.TryGetValue(puuid, out PlayerStatSummary? st))
+                rank = st.SoloRank ?? st.FlexRank;
+
+            int score = HiddenMmrEstimator.RankScore(rank) ?? 1200;
+            string rankLabel = rank is not null ? FormatUtils.RankShort(rank.Tier, rank.Division) : "未定级";
+            roster.Add(new InhousePlayerEntry(puuid, riotId, score, rankLabel));
+        }
+
+        return roster;
+    }
+
+    public bool IsStreamingAppRunning()
+    {
+        long now = Stopwatch.GetTimestamp();
+        long cacheTtlTicks = Stopwatch.Frequency * 10L;
+        lock (_streamingProbeGate)
+        {
+            if (_streamingProbeLastTicks > 0 && now - _streamingProbeLastTicks < cacheTtlTicks)
+                return _streamingProbeCachedResult;
+        }
+
+        bool found = false;
+        try
+        {
+            Process[] procs = Process.GetProcesses();
+            try
+            {
+                foreach (Process p in procs)
+                {
+                    if (found) continue;
+                    try
+                    {
+                        string name = p.ProcessName;
+                        if (string.IsNullOrWhiteSpace(name)) continue;
+                        foreach (string known in PrivacyMasker.KnownStreamingProcessNames)
+                        {
+                            if (string.Equals(name, known, StringComparison.OrdinalIgnoreCase))
+                            {
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            finally
+            {
+                foreach (Process p in procs)
+                {
+                    try { p.Dispose(); } catch { }
+                }
+            }
+        }
+        catch
+        {
+            found = false;
+        }
+
+        lock (_streamingProbeGate)
+        {
+            _streamingProbeLastTicks = now;
+            _streamingProbeCachedResult = found;
+        }
+
+        return found;
+    }
+
+    public AiCoachReport? GetCachedAiCoachReport(long gameId, string? subjectPuuid = null)
+    {
+        string focus;
+        lock (_stateGate)
+            focus = string.IsNullOrWhiteSpace(subjectPuuid) ? (_connection.Puuid ?? "") : subjectPuuid.Trim();
+        return AiCoachClient.GetCached(_db, gameId, focus);
+    }
+
+    public async Task<AiCoachReport> GenerateAiCoachReportAsync(
+        long gameId,
+        string? subjectPuuid = null,
+        Action<string>? onDelta = null,
+        bool forceRefresh = false,
+        CancellationToken ct = default)
+    {
+        if (gameId <= 0)
+            throw new ArgumentOutOfRangeException(nameof(gameId), "无效的对局 ID");
+
+        ConnectionState conn = await EnsureConnectedOrRefreshAsync(ct).ConfigureAwait(false);
+        string focus = string.IsNullOrWhiteSpace(subjectPuuid) ? (conn.Puuid ?? "") : subjectPuuid.Trim();
+
+        if (!forceRefresh)
+        {
+            AiCoachReport? cached = AiCoachClient.GetCached(_db, gameId, focus);
+            if (cached is not null)
+            {
+                onDelta?.Invoke(cached.MarkdownBody);
+                return cached;
+            }
+        }
+
+        MatchSummary? match = await GetMatchDetailAsync(gameId, focus, ct).ConfigureAwait(false)
+            ?? throw new InvalidOperationException($"未找到对局 #{gameId} 的详细数据，无法生成 AI 复盘。");
+
+        MatchTimeline? timeline = await GetMatchTimelineAsync(gameId, focus, ct).ConfigureAwait(false);
+        MatchReviewReport? review = await GetMatchReviewAsync(gameId, focus, ct).ConfigureAwait(false);
+        PostGameRecapModel? recap = await GetPostGameRecapAsync(gameId, focus, null, ct).ConfigureAwait(false);
+
+        string sysPrompt = AiCoachPromptBuilder.BuildSystemPrompt();
+        string brief = AiCoachPromptBuilder.BuildCompactMatchBrief(match, review, recap, timeline);
+        AiCoachReport report = await _aiCoach.GenerateAsync(Config.AiCoach, sysPrompt, brief, gameId, focus, onDelta, ct)
+            .ConfigureAwait(false);
+
+        AiCoachClient.SaveCache(_db, report);
+        return report;
+    }
+
+    public async Task<ClimbTrajectoryReport> GetClimbTrajectoryAsync(string? puuid = null, int limitGames = 30, CancellationToken ct = default)
+    {
+        ConnectionState conn = await EnsureConnectedOrRefreshAsync(ct).ConfigureAwait(false);
+        string focus = string.IsNullOrWhiteSpace(puuid) ? (conn.Puuid ?? "") : puuid.Trim();
+        int limit = Math.Clamp(limitGames, 1, 50);
+
+        MatchHistoryPage page = await GetMatchHistoryAsync(focus, 1, limit, ct).ConfigureAwait(false);
+        bool isSelf = !string.IsNullOrWhiteSpace(conn.Puuid) &&
+                      string.Equals(focus, conn.Puuid, StringComparison.OrdinalIgnoreCase);
+
+        int? rankScore = isSelf ? HiddenMmrEstimator.RankScore(conn.SoloRank) : null;
+        List<LpSnapshotEntry> rawSnaps = LoadLpSnapshots(focus);
+        // Normalize ObservedAt from seconds (LiveBackendService storage) to milliseconds (ClimbTrajectoryEngine expectation).
+        List<LpSnapshotEntry> msSnaps = rawSnaps
+            .Select(s => s with { ObservedAt = s.ObservedAt > 0 && s.ObservedAt < 100_000_000_000L ? s.ObservedAt * 1000L : s.ObservedAt })
+            .ToList();
+
+        var deltas = new List<int>(Math.Max(0, rawSnaps.Count - 1));
+        for (int i = 1; i < rawSnaps.Count; i++)
+        {
+            int gameDiff = rawSnaps[i].TotalGames - rawSnaps[i - 1].TotalGames;
+            int lpDiff = rawSnaps[i].RankScore - rawSnaps[i - 1].RankScore;
+            if (gameDiff == 1 && lpDiff != 0)
+                deltas.Add(lpDiff);
+        }
+
+        // C9: When LP history is sparse (< 2 deltas), compute a ranked lobby average rank score baseline.
+        double? lobbyBaseline = null;
+        if (deltas.Count < 2 && page.Matches.Count > 0)
+        {
+            var rankedCandidates = page.Matches
+                .Where(m => MatchFilters.IsRankedMatch(m.QueueId, m.QueueName))
+                .Take(3)
+                .ToList();
+            if (rankedCandidates.Count == 0)
+                rankedCandidates = page.Matches.Take(2).ToList();
+
+            var baselines = new List<double>();
+            foreach (MatchSummary summary in rankedCandidates)
+            {
+                MatchSummary? detail = summary.Participants.Count >= ClimbTrajectoryEngine.MinLobbyRankedPlayers
+                    ? summary
+                    : await GetMatchDetailAsync(summary.GameId, focus, ct).ConfigureAwait(false);
+                if (detail is null || detail.Participants.Count < ClimbTrajectoryEngine.MinLobbyRankedPlayers)
+                    continue;
+
+                var playerPuuids = detail.Participants
+                    .Where(p => !p.IsBot && !string.IsNullOrWhiteSpace(p.Puuid))
+                    .Select(p => p.Puuid)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(10)
+                    .ToList();
+                if (playerPuuids.Count < ClimbTrajectoryEngine.MinLobbyRankedPlayers)
+                    continue;
+
+                try
+                {
+                    IReadOnlyList<PlayerStatSummary> stats = await GetPlayerStatsAsync(playerPuuids, ct).ConfigureAwait(false);
+                    var scoreMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    foreach (PlayerStatSummary st in stats)
+                    {
+                        int? rs = HiddenMmrEstimator.RankScore(st.SoloRank);
+                        if (rs.HasValue) scoreMap[st.Puuid] = rs.Value;
+                    }
+                    double? avg = ClimbTrajectoryEngine.ComputeLobbyAverageRankScore(detail, scoreMap);
+                    if (avg.HasValue) baselines.Add(avg.Value);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+            }
+
+            if (baselines.Count > 0)
+                lobbyBaseline = Math.Round(baselines.Average(), 1);
+        }
+
+        int? lobbyAvgInt = lobbyBaseline.HasValue ? (int)Math.Round(lobbyBaseline.Value) : null;
+        HiddenMmrEstimate? mmr = HiddenMmrEstimator.Estimate(deltas, rankScore, provisional: false, lobbyAvgInt);
+        return ClimbTrajectoryEngine.Compute(
+            page.Matches,
+            mmr,
+            rankScore,
+            msSnaps.Count >= 2 ? msSnaps : null,
+            lobbyBaseline);
+    }
+
+    public async Task<IReadOnlyList<HighlightBookmark>> GetHighlightBookmarksAsync(long gameId, string? subjectPuuid = null, CancellationToken ct = default)
+    {
+        if (gameId <= 0) return [];
+        ConnectionState conn = await EnsureConnectedOrRefreshAsync(ct).ConfigureAwait(false);
+        string focus = string.IsNullOrWhiteSpace(subjectPuuid) ? (conn.Puuid ?? "") : subjectPuuid.Trim();
+
+        MatchSummary? match = await GetMatchDetailAsync(gameId, focus, ct).ConfigureAwait(false);
+        if (match is null) return [];
+
+        MatchTimeline? timeline = await GetMatchTimelineAsync(gameId, focus, ct).ConfigureAwait(false);
+        MatchReviewReport? review = await GetMatchReviewAsync(gameId, focus, ct).ConfigureAwait(false);
+        return HighlightBookmarkEngine.Extract(match, timeline, review, focus);
+    }
+
+    public Task<string?> GetReplaysDirectoryAsync(CancellationToken ct = default)
+        => LcuLootAndLobbyClient.GetReplaysDirectoryAsync(_http, ct);
+
+    public async Task<IReadOnlyList<DuoSynergyHint>> GetDuoSynergiesAsync(IReadOnlyList<PlayerProfile> allyPlayers, string? selfPuuid = null, CancellationToken ct = default)
+    {
+        if (allyPlayers.Count == 0) return [];
+        ConnectionState conn = await EnsureConnectedOrRefreshAsync(ct).ConfigureAwait(false);
+        string focus = string.IsNullOrWhiteSpace(selfPuuid) ? (conn.Puuid ?? "") : selfPuuid.Trim();
+        IReadOnlyList<EncounterRecord> encounters = await GetEncountersAsync(null, 80, 0, ct).ConfigureAwait(false);
+        return DuoSynergyEngine.Analyze(encounters, allyPlayers, focus);
+    }
+
+    private List<LpSnapshotEntry> LoadLpSnapshots(string puuid)
+    {
+        if (string.IsNullOrWhiteSpace(puuid)) return [];
+        string key = $"{puuid.Trim().ToLowerInvariant()}:RANKED_SOLO_5x5";
+        string? raw = _db.Get("lpSnapshot", key);
+        if (string.IsNullOrWhiteSpace(raw)) return [];
+        try
+        {
+            return JsonSerializer.Deserialize(raw, LolJsonContext.Default.ListLpSnapshotEntry) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
     public void Dispose()
     {
         CancellationTokenSource? pumpCts;
@@ -5975,6 +6880,7 @@ public sealed class LiveBackendService : ILolBackend
         pumpCts?.Cancel();
         pumpCts?.Dispose();
         _assets.Dispose();
+        _aiCoach.Dispose();
         if (_ownsHotkeys) _hotkeys.Dispose();
         if (_ownsWs) _ws.Dispose();
         if (_ownsHttp) _http.Dispose();

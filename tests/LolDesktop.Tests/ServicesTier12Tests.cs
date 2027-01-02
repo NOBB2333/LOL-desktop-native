@@ -9,9 +9,10 @@ namespace LolDesktop.Tests;
 public sealed class ServicesTier12Tests
 {
     [Fact]
-    public void DomainConstants_TimelineCachePrefix_IsV3()
+    public void DomainConstants_TimelineCachePrefix_IsV4()
     {
-        Assert.Equal("v3:", DomainConstants.TimelineCachePrefix);
+        // Bumped v3 -> v4: frames gained TimestampMs / BuildingDamage, events gained ITEM_SOLD/UNDO/DESTROYED + Before/AfterItemId.
+        Assert.Equal("v4:", DomainConstants.TimelineCachePrefix);
     }
 
     [Fact]

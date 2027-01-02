@@ -53,6 +53,7 @@ public sealed partial class MatchDeepDetail : Component
     private readonly State<int?> _selectedFight = new((int?)null);
     private readonly State<double?> _seekSeconds = new((double?)null);
     private readonly State<string> _activeTab = new("overview");
+    private readonly State<string> _winProbMode = new("curve");
     private string _loadedKey = "";
     private bool _mounted;
 
@@ -63,7 +64,9 @@ public sealed partial class MatchDeepDetail : Component
         new("gold", "经济差"),
         new("fights", "团战"),
         new("deaths", "阵亡归因"),
-        new("review", "复盘指标")
+        new("review", "复盘指标"),
+        new("coach", "AI 教练"),
+        new("highlights", "精彩书签")
     ];
 
     private string CurrentLoadKey() => $"{GameId}|{SubjectPuuid ?? ""}";
@@ -232,77 +235,117 @@ public sealed partial class MatchDeepDetail : Component
         };
     }
 
+    private static readonly List<SegmentedOption> _winProbModeOptions =
+    [
+        new("curve", "曲线"),
+        new("dual", "双轨"),
+        new("momentum", "波动")
+    ];
+
     private Node BuildWinProbPanel(MatchTimeline tl)
     {
         var curve = WinProbEngine.ComputeCurve(tl);
         if (curve.Count < 2) return new Div();
 
         var turning = WinProbEngine.FindTurningPoints(tl, curve);
-        var turningMinutes = turning.Select(t => t.Minute).ToHashSet();
+        string mode = _winProbMode.Value;
         double finalProb = curve[^1].BlueWinProb * 100.0;
         double peakBlue = curve.Max(c => c.BlueWinProb) * 100.0;
         double minBlue = curve.Min(c => c.BlueWinProb) * 100.0;
 
-        // Compact DOM bar strip centered at 50% (blue extends upward, red extends downward)
-        var bars = curve.Select(pt =>
+        var legendItems = new List<Node>
         {
-            double deltaPct = pt.BlueWinProb * 100.0 - 50.0; // -50..+50
-            bool isBlueLead = deltaPct >= 0;
-            bool isTurn = turningMinutes.Contains(pt.Minute);
-            double barH = Math.Clamp(Math.Abs(deltaPct) / 50.0 * 24.0, 2.0, 24.0);
-            string barColor = isTurn ? "var(--lol-amber)" : isBlueLead ? "var(--lol-blue)" : "var(--lol-red)";
-            string barStyle = isBlueLead
-                ? string.Create(CultureInfo.InvariantCulture, $"width:100%;height:{barH:F1}px;border-radius:1px;background:{barColor};margin-bottom:24px;")
-                : string.Create(CultureInfo.InvariantCulture, $"width:100%;height:{barH:F1}px;border-radius:1px;background:{barColor};margin-top:24px;");
-
-            return (Node)new Div
+            new Div
             {
-                Key = $"wp-{pt.Minute}",
-                Class = "cursor-pointer",
-                Style = "flex:1;min-width:2px;height:48px;display:flex;align-items:center;justify-content:center;position:relative;",
-                OnClick = ev => _seekSeconds.Value = pt.Minute * 60.0,
+                Key = "wp-lg-blue",
+                Class = "lol-row-tight",
                 Children =
                 [
-                    new Div { Style = barStyle }
+                    new Div { Class = "lol-winprob-swatch lol-winprob-swatch-blue" },
+                    new Text(mode == "momentum" ? "蓝方正向波动" : "蓝方占优 (>50%)") { Class = "lol-caption" }
                 ]
-            };
-        }).ToList();
+            },
+            new Div
+            {
+                Key = "wp-lg-red",
+                Class = "lol-row-tight",
+                Children =
+                [
+                    new Div { Class = "lol-winprob-swatch lol-winprob-swatch-red" },
+                    new Text(mode == "momentum" ? "红方正向波动" : "红方占优 (<50%)") { Class = "lol-caption" }
+                ]
+            }
+        };
+        if (mode == "dual")
+        {
+            legendItems.Add(new Div
+            {
+                Key = "wp-lg-gold",
+                Class = "lol-row-tight",
+                Children =
+                [
+                    new Div { Class = "lol-winprob-swatch lol-winprob-swatch-gold" },
+                    new Text("经济差叠加（归一化）") { Class = "lol-caption" }
+                ]
+            });
+        }
+        legendItems.Add(new Div
+        {
+            Key = "wp-lg-turn",
+            Class = "lol-row-tight",
+            Children =
+            [
+                new Div { Class = "lol-winprob-swatch lol-winprob-swatch-amber" },
+                new Text("关键转折点（点击/拖动图面定位游标）") { Class = "lol-caption" }
+            ]
+        });
 
         var children = new List<Node>
         {
             new Div
             {
-                Class = "lol-row-between flex-wrap",
+                Class = "lol-row-between flex-wrap gap-2",
                 Children =
                 [
                     new Div
                     {
-                        Class = "lol-row-tight",
+                        Class = "lol-row-wrap gap-2",
                         Children =
                         [
                             new Icon(ArcIcons.TrendingUp) { Size = "14px" },
-                            new Text("胜率走势（16 特征模型）") { Class = "lol-h3" }
-                        ]
-                    },
-                    new Div
-                    {
-                        Class = "lol-row-wrap",
-                        Children =
-                        [
-                            new Text($"终局蓝方 {finalProb:0}%") { Class = finalProb >= 50 ? "lol-blue text-xs lol-mono" : "lol-red text-xs lol-mono" },
+                            new Text("胜率走势（16 特征模型）") { Class = "lol-h3" },
+                            new Div
+                            {
+                                Class = finalProb >= 50 ? "lol-pill lol-pill-blue lol-mono" : "lol-pill lol-pill-red lol-mono",
+                                Children = [new Text($"终局蓝方 {finalProb:0}%")]
+                            },
                             new Text($"峰值 {peakBlue:0}% / 最低 {minBlue:0}%") { Class = "lol-caption lol-mono" }
                         ]
+                    },
+                    new SegmentedControl
+                    {
+                        Size = ControlSize.Small,
+                        Options = _winProbModeOptions,
+                        Value = mode,
+                        ValueChanged = v => _winProbMode.Value = v
                     }
                 ]
             },
+            new WinProbChartLeaf
+            {
+                Key = $"wp-chart-{tl.GameId}",
+                Timeline = tl,
+                Curve = curve,
+                TurningPoints = turning,
+                Mode = mode,
+                SeekSeconds = _seekSeconds.Value,
+                IsDark = IsDark,
+                OnSeek = s => _seekSeconds.Value = s
+            },
             new Div
             {
-                Style = "position:relative;width:100%;height:52px;padding:2px 4px;border-radius:var(--lol-r-md);background:var(--lol-surface-2);border:1px solid var(--lol-border-subtle);display:flex;flex-direction:row;align-items:center;gap:1px;",
-                Children =
-                [
-                    new Div { Style = "position:absolute;left:0;right:0;top:50%;height:1px;background:var(--lol-border-strong);pointer-events:none;" },
-                    ..bars
-                ]
+                Class = "lol-winprob-legend",
+                Children = new NodeList(legendItems)
             }
         };
 
@@ -321,6 +364,11 @@ public sealed partial class MatchDeepDetail : Component
                     OnClick = ev => _seekSeconds.Value = tp.Minute * 60.0,
                     Children =
                     [
+                        new Div
+                        {
+                            Class = deltaPts >= 0 ? "lol-turn-badge lol-turn-badge-blue" : "lol-turn-badge lol-turn-badge-red",
+                            Children = [new Text((idx + 1).ToString(CultureInfo.InvariantCulture))]
+                        },
                         new Text($"{tp.Minute:D2}:00") { Class = "lol-mono font-bold" },
                         new Text($"{sign}{deltaPts:0}%") { Class = "lol-mono" },
                         new Text(tp.Description)
@@ -756,7 +804,11 @@ public sealed partial class MatchDeepDetail : Component
                 },
                 tab == "review"
                     ? new Text("14m 对位 · 大件节点 · 技能检查 · 视野分桶 · 翻盘窗口") { Class = "lol-caption" }
-                    : new Div()
+                    : tab == "coach"
+                        ? new Text("BYOK 本地直连 · 精简战报流式复盘") { Class = "lol-caption" }
+                        : tab == "highlights"
+                            ? new Text("多杀 · 单杀 · 抢龙 · 翻盘窗口 · 回放目录") { Class = "lol-caption" }
+                            : new Div()
             ]
         };
 
@@ -776,6 +828,52 @@ public sealed partial class MatchDeepDetail : Component
                         GameId = GameId,
                         SubjectPuuid = SubjectPuuid,
                         IsDark = IsDark
+                    }
+                ]
+            };
+        }
+
+        if (tab == "coach")
+        {
+            return new Div
+            {
+                Class = "lol-col gap-3",
+                Children =
+                [
+                    BuildReplayBar(_replayStatus.Value),
+                    tabBar,
+                    new AiCoachPanel
+                    {
+                        Key = $"aic-{GameId}-{SubjectPuuid ?? ""}",
+                        Backend = Backend,
+                        GameId = GameId,
+                        SubjectPuuid = SubjectPuuid,
+                        IsDark = IsDark
+                    }
+                ]
+            };
+        }
+
+        if (tab == "highlights")
+        {
+            return new Div
+            {
+                Class = "lol-col gap-3",
+                Children =
+                [
+                    BuildReplayBar(_replayStatus.Value),
+                    tabBar,
+                    new HighlightBookmarksPanel
+                    {
+                        Key = $"hlp-{GameId}-{SubjectPuuid ?? ""}",
+                        Backend = Backend,
+                        GameId = GameId,
+                        SubjectPuuid = SubjectPuuid,
+                        OnSeek = s =>
+                        {
+                            _seekSeconds.Value = s;
+                            _activeTab.Value = "minimap";
+                        }
                     }
                 ]
             };

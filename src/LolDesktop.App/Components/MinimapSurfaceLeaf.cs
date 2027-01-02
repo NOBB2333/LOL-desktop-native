@@ -12,8 +12,10 @@ namespace LolDesktop.App.Shell.Components;
 /// Persistent map11 minimap combining a GPU DrawingSurface with crisp DOM overlays:
 /// - 28 Riot structures: solid standing, hollow gray destroyed turrets, and arc-progress respawning inhibitors
 /// - Hover trail dots ONLY (never connected with lines)
-/// - Smooth eased champion movement (never interpolates toward (0,0)), asynchronously loading champion portraits into UiAssetCache
-/// - Dead players frozen at last known position before death + grayscale ring + DOM red respawn countdown seconds pill
+/// - Champion movement from real minute frames + exact second-precision kill/objective coordinates; recall/TP jumps
+///   snap instead of sliding across walls (never interpolates toward (0,0))
+/// - Dead players frozen at their exact death spot (CHAMPION_KILL position) + grayscale ring + respawn countdown pill;
+///   on respawn they restart from their own fountain instead of sliding from the corpse
 /// - Clickable DOM numbered fight pins (1, 2, ... preserving original fight.Index)
 /// </summary>
 public sealed partial class MinimapSurfaceLeaf : Component
@@ -54,6 +56,9 @@ public sealed partial class MinimapSurfaceLeaf : Component
     private readonly State<int> _bitmapEpoch = new(0);
     private readonly HashSet<string> _requestedKeys = new(StringComparer.Ordinal);
     private readonly MapPoint[] _posBuf = new MapPoint[10];
+    private readonly bool[] _deadBuf = new bool[10];
+    private readonly double[] _respawnBuf = new double[10];
+    private PositionTrack? _track;
     private readonly int[] _structDownBuf = new int[StructuresMap.All.Count];
     private readonly List<MapPoint> _trailBuf = new(40);
     private readonly Point[] _arcPts = new Point[17];
@@ -87,9 +92,36 @@ public sealed partial class MinimapSurfaceLeaf : Component
         if (Timeline is null) return;
         if (ReferenceEquals(_posTimeline, Timeline) && Math.Abs(_posSeconds - Seconds) < 1e-6)
             return;
+        if (_track is null || !ReferenceEquals(_track.Timeline, Timeline))
+            _track = PositionTrack.Build(Timeline);
         _posTimeline = Timeline;
         _posSeconds = Seconds;
-        TimelineEngine.FillAnimatedPositions(Timeline.Frames, Seconds, _posBuf);
+        _track.Fill(Seconds, _posBuf, _deadBuf, _respawnBuf);
+    }
+
+    /// <summary>
+    /// Dead state: real local recording sample when present, otherwise the timeline dead interval
+    /// (CHAMPION_KILL + respawn estimate). Returns the respawn countdown and whether it is measured or estimated.
+    /// </summary>
+    private bool IsSeatDead(int seatId, out double respawnSeconds, out bool estimated)
+    {
+        int idx = seatId - 1;
+        respawnSeconds = 0;
+        estimated = false;
+        GameRecordingPlayer? rec = null;
+        RecordingPlayers?.TryGetValue(seatId, out rec);
+        if (rec is { Dead: true })
+        {
+            respawnSeconds = rec.Respawn;
+            return true;
+        }
+        if (idx is >= 0 and < 10 && _deadBuf[idx])
+        {
+            respawnSeconds = _respawnBuf[idx];
+            estimated = true;
+            return true;
+        }
+        return false;
     }
 
     private void TriggerChampionLoads()
@@ -206,7 +238,7 @@ public sealed partial class MinimapSurfaceLeaf : Component
             }
         }
 
-        // 4. Champion tokens (smooth eased positions + freeze when dead)
+        // 4. Champion tokens (frame + exact event anchors; dead players frozen at their death spot)
         EnsureAnimatedPositions();
         MatchTimelineParticipant[] realSeats = GetRealSeats();
         for (int rsi = 0; rsi < realSeats.Length; rsi++)
@@ -215,10 +247,8 @@ public sealed partial class MinimapSurfaceLeaf : Component
             int idx = seat.ParticipantId - 1;
             if (idx < 0 || idx >= 10) continue;
 
-            GameRecordingPlayer? rec = null;
-            RecordingPlayers?.TryGetValue(seat.ParticipantId, out rec);
-            bool dead = rec?.Dead == true;
-            MapPoint pos = TimelineEngine.FreezePositionWhileDead(_posBuf, Timeline.Frames, Seconds, idx, dead);
+            bool dead = IsSeatDead(seat.ParticipantId, out _, out _);
+            MapPoint pos = _posBuf[idx];
             if (!pos.IsKnown) continue;
 
             var (lx, ly) = StructuresMap.ToImageCoords(pos.X, pos.Y, box.Width, box.Height);
@@ -325,9 +355,9 @@ public sealed partial class MinimapSurfaceLeaf : Component
             }
         };
 
-        // Crisp DOM respawn countdown seconds badges pinned to frozen dead player positions
+        // Crisp DOM respawn countdown badges pinned to the frozen death spot
+        // (measured from local recording when available, otherwise "~" estimated from the timeline).
         EnsureAnimatedPositions();
-        if (RecordingPlayers is { Count: > 0 })
         {
             MatchTimelineParticipant[] realSeats = GetRealSeats();
             for (int rsi = 0; rsi < realSeats.Length; rsi++)
@@ -335,18 +365,18 @@ public sealed partial class MinimapSurfaceLeaf : Component
                 MatchTimelineParticipant seat = realSeats[rsi];
                 int idx = seat.ParticipantId - 1;
                 if (idx < 0 || idx >= 10) continue;
-                if (!RecordingPlayers.TryGetValue(seat.ParticipantId, out GameRecordingPlayer? rec)) continue;
-                if (rec is not { Dead: true, Respawn: > 0 }) continue;
+                if (!IsSeatDead(seat.ParticipantId, out double respawn, out bool estimated) || respawn <= 0) continue;
 
-                MapPoint pos = TimelineEngine.FreezePositionWhileDead(_posBuf, Timeline.Frames, Seconds, idx, true);
+                MapPoint pos = _posBuf[idx];
                 if (!pos.IsKnown) continue;
 
+                int secs = (int)Math.Ceiling(respawn);
                 overlays.Add(new Div
                 {
                     Key = $"mm-rsp-{seat.ParticipantId}",
                     Class = "lol-map-respawn",
                     Style = PercentPos(pos.X, pos.Y),
-                    Children = [new Text($"{(int)Math.Ceiling(rec.Respawn)}s")]
+                    Children = [new Text(estimated ? $"~{secs}s" : $"{secs}s")]
                 });
             }
         }

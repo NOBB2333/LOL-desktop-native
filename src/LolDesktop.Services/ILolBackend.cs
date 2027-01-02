@@ -94,4 +94,26 @@ public interface ILolBackend : IDisposable
     Task<bool> ExportMatchAsync(MatchSummary match, string targetPath, CancellationToken ct = default);
     Task<bool> ExportMatchCsvAsync(MatchSummary match, string targetPath, CancellationToken ct = default);
     IReadOnlyList<FailedRequestEntry> GetRecentHttpFailures();
+
+    // v4.1 Full Feature Suite (A1–A4 Personalize, B5–B7 Loot/Inhouse/Privacy, C8–C11 AI/Analytics/Synergy)
+    Task<IReadOnlyList<ChampionSkinEntry>> GetChampionSkinsAsync(int championId, CancellationToken ct = default);
+    Task<ClientActionResult> SetProfileBackgroundAsync(int skinId, CancellationToken ct = default);
+    Task<ChatPresenceState?> GetMyPresenceAsync(CancellationToken ct = default);
+    Task<ClientActionResult> UpdateMyPresenceAsync(ChatPresenceState state, CancellationToken ct = default);
+    Task<ClientActionResult> CustomizeProfileAsync(ProfileCustomizeRequest request, CancellationToken ct = default);
+    Task<ClientActionResult> ApplyRunePageAsync(BuildRuneSet runes, string championName, CancellationToken ct = default);
+    Task<ClientActionResult> ApplySummonerSpellsAsync(int spell1Id, int spell2Id, bool flashOnD, CancellationToken ct = default);
+    Task<IReadOnlyList<LootItemSummary>> GetLootItemsAsync(CancellationToken ct = default);
+    Task<ClientActionResult> ExecuteDisenchantPlanAsync(LootDisenchantPlan plan, CancellationToken ct = default);
+    Task<ClientActionResult> OpenLootBoxAsync(string lootName, string recipeName, int repeat = 1, CancellationToken ct = default);
+    Task<(int CurrentBe, IReadOnlyList<StoreChampionOffer> Offers)> GetStoreChampionOffersAsync(CancellationToken ct = default);
+    Task<ClientActionResult> Create5v5PracticeToolAsync(string? lobbyName = null, CancellationToken ct = default);
+    Task<IReadOnlyList<InhousePlayerEntry>> GetInhouseRosterAsync(CancellationToken ct = default);
+    bool IsStreamingAppRunning();
+    AiCoachReport? GetCachedAiCoachReport(long gameId, string? subjectPuuid = null);
+    Task<AiCoachReport> GenerateAiCoachReportAsync(long gameId, string? subjectPuuid = null, Action<string>? onDelta = null, bool forceRefresh = false, CancellationToken ct = default);
+    Task<ClimbTrajectoryReport> GetClimbTrajectoryAsync(string? puuid = null, int limitGames = 30, CancellationToken ct = default);
+    Task<IReadOnlyList<HighlightBookmark>> GetHighlightBookmarksAsync(long gameId, string? subjectPuuid = null, CancellationToken ct = default);
+    Task<string?> GetReplaysDirectoryAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<DuoSynergyHint>> GetDuoSynergiesAsync(IReadOnlyList<PlayerProfile> allyPlayers, string? selfPuuid = null, CancellationToken ct = default);
 }

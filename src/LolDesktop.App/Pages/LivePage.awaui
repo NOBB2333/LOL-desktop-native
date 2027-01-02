@@ -39,6 +39,11 @@
         AppConfig cfg = State.Config;
         AutomationConfig auto = cfg.Automation;
 
+        bool privacyActive = State.PrivacyActive.Value;
+        bool maskSelfName = cfg.Privacy.MaskSelfName;
+        bool showAramTeamSide = auto.AramShowTeamSide && lobby?.AramTeamSide is 100 or 200;
+        int aramSide = lobby?.AramTeamSide ?? 0;
+
         bool selfRed = State.CurrentMode.Value == DataMode.Fixture && State.PreviewOptions.Value.SelfSideRed;
         TeamDamageSummary? allyDamage = lobby is null ? null : (selfRed ? lobby.RedDamage : lobby.BlueDamage);
         TeamDamageSummary? enemyDamage = lobby is null ? null : (selfRed ? lobby.BlueDamage : lobby.RedDamage);
@@ -101,6 +106,12 @@
                 {
                     <div class="@(bpLabel == "禁选阶段" ? "lol-pill lol-pill-amber" : "lol-pill lol-pill-accent")">
                         <text class="lol-mono">@bpLabel@(string.IsNullOrEmpty(bpRemain) ? "" : $" · {bpRemain}")</text>
+                    </div>
+                }
+                @if (showAramTeamSide)
+                {
+                    <div class="@(aramSide == 100 ? "lol-pill lol-pill-blue" : "lol-pill lol-pill-red")">
+                        <text>@(aramSide == 100 ? "本局蓝方" : "本局红方")</text>
                     </div>
                 }
                 @if (isRoom)
@@ -250,6 +261,7 @@
         @if (hasPlayers && alerts.Count > 0)
         {
             <LobbyAlertsBar Alerts="@alerts"
+                            PrivacyActive="@privacyActive"
                             OnInspectPlayer="@InspectPlayerByPuuid"
                             OnOpenEncounters="@OpenEncountersByPuuid" />
         }
@@ -281,6 +293,8 @@
                             Lobby="@(lobby!)"
                             SelfPuuid="@conn.Puuid"
                             IsDark="@State.IsDark.Value"
+                            PrivacyActive="@privacyActive"
+                            MaskSelfName="@maskSelfName"
                             TagSettings="@cfg.PlayerTags"
                             SuppressSelfPartyEncounters="true"
                             RecentLimit="@recentLimit"
@@ -305,6 +319,8 @@
                               WideGrid="@(!_showRail.Value)"
                               SelfPuuid="@conn.Puuid"
                               IsDark="@State.IsDark.Value"
+                              PrivacyActive="@privacyActive"
+                              MaskSelfName="@maskSelfName"
                               TagSettings="@cfg.PlayerTags"
                               SuppressSelfPartyEncounters="true"
                               RecentLimit="@recentLimit"
@@ -351,6 +367,16 @@
                 @if (effectiveRespawn is not null)
                 {
                     <LiveRespawnCard @key="@("live-respawn")" Respawn="@effectiveRespawn" />
+                }
+
+                @if (ally.Count > 1)
+                {
+                    <DuoSynergyCard @key="@("live-duo")"
+                                    Backend="@State.Backend"
+                                    AllyPlayers="@ally"
+                                    SelfPuuid="@conn.Puuid"
+                                    PrivacyActive="@privacyActive"
+                                    MaskSelfName="@maskSelfName" />
                 }
 
                 <div @key="@("live-matchup")" class="lol-col gap-2">
@@ -514,7 +540,7 @@
                         <AssetIcon Backend="@State.Backend" Kind="champion" AssetId="@bt.ChampionId" Label="@bt.ChampionName" Size="md" />
                         <div class="lol-col-tight min-w-0">
                             <text class="lol-h2 lol-truncate">@bt.ChampionName · 出装与强化参考</text>
-                            <text class="lol-caption">只读参考，不写入客户端符文页或挂载浮窗</text>
+                            <text class="lol-caption">默认只读参考，仅在你点击按钮时显式写入客户端符文页或召唤师技能</text>
                         </div>
                     </div>
                     <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => _buildModalTarget.Value = null)">
@@ -528,6 +554,7 @@
                                         Mode="@bt.Mode"
                                         Position="@bt.Position"
                                         IsDark="@State.IsDark.Value"
+                                        FlashOnD="@auto.FlashOnD"
                                         ChampNames="@champNames" />
                 </div>
             </div>

@@ -20,9 +20,11 @@ public sealed partial class LiveClassicBoard : Component
     public bool WideGrid { get; set; }
     public string? SelfPuuid { get; set; }
     public bool IsDark { get; set; }
+    public bool PrivacyActive { get; set; }
+    public bool MaskSelfName { get; set; }
     public PlayerTagSettings TagSettings { get; set; } = null!;
     public bool SuppressSelfPartyEncounters { get; set; }
-    public int RecentLimit { get; set; } = 5;
+    public int RecentLimit { get; set; } = 10;
     public int RecentColumns { get; set; } = 1;
     public TeamDamageSummary? AllyDamage { get; set; }
     public TeamDamageSummary? EnemyDamage { get; set; }
@@ -55,6 +57,8 @@ public sealed partial class LiveClassicBoard : Component
         && WideGrid == o.WideGrid
         && string.Equals(SelfPuuid, o.SelfPuuid, StringComparison.Ordinal)
         && IsDark == o.IsDark
+        && PrivacyActive == o.PrivacyActive
+        && MaskSelfName == o.MaskSelfName
         && SuppressSelfPartyEncounters == o.SuppressSelfPartyEncounters
         && RecentLimit == o.RecentLimit
         && RecentColumns == o.RecentColumns
@@ -72,6 +76,8 @@ public sealed partial class LiveClassicBoard : Component
         WideGrid = o.WideGrid;
         SelfPuuid = o.SelfPuuid;
         IsDark = o.IsDark;
+        PrivacyActive = o.PrivacyActive;
+        MaskSelfName = o.MaskSelfName;
         TagSettings = o.TagSettings;
         SuppressSelfPartyEncounters = o.SuppressSelfPartyEncounters;
         RecentLimit = o.RecentLimit;
@@ -190,7 +196,10 @@ public sealed partial class LiveClassicBoard : Component
         IReadOnlyDictionary<string, IReadOnlyList<EncounterRecord>>? encounterIndex = null,
         Action<EncounterRecord>? onInspectEncounter = null,
         Action<PlayerProfile>? onOpenEncounters = null,
-        long? latestSelfGameId = null)
+        long? latestSelfGameId = null,
+        bool privacyActive = false,
+        bool maskSelfName = false,
+        int playerIndex = 0)
     {
         PlayerProfile pCap = player;
         bool isSelf = !isEnemyTeam
@@ -232,6 +241,9 @@ public sealed partial class LiveClassicBoard : Component
             RecentMatchLimit = recentLimit,
             RecentColumns = recentColumns,
             IsDark = isDark,
+            PrivacyActive = privacyActive,
+            MaskSelfName = maskSelfName,
+            PlayerIndex = playerIndex,
             OnSelect = onSelect,
             OnOpenMatch = onOpenMatch is { } openMatch ? gid => openMatch(pCap, gid) : null,
             OnFocusJungle = onFocusJungle,
@@ -249,7 +261,8 @@ public sealed partial class LiveClassicBoard : Component
         bool isEnemyTeam,
         IReadOnlyDictionary<string, string> relationLabels,
         IReadOnlyDictionary<string, IReadOnlyList<EncounterRecord>> encounterIndex,
-        long? latestSelfGameId) =>
+        long? latestSelfGameId,
+        int playerIndex) =>
         BuildPlayerCard(
             Backend,
             player,
@@ -272,7 +285,10 @@ public sealed partial class LiveClassicBoard : Component
             encounterIndex,
             OnInspectEncounter,
             OnOpenEncounters,
-            latestSelfGameId);
+            latestSelfGameId,
+            PrivacyActive,
+            MaskSelfName,
+            playerIndex);
 
     private Node BuildTeamSection(
         string key,
@@ -291,7 +307,7 @@ public sealed partial class LiveClassicBoard : Component
         IReadOnlyDictionary<string, IReadOnlyList<EncounterRecord>> encounterIndex,
         long? latestSelfGameId)
     {
-        var cards = players.Select(p => RenderPlayerCard(p, selfPartyTone, teamTones, isEnemyTeam, relationLabels, encounterIndex, latestSelfGameId)).ToList();
+        var cards = players.Select((p, idx) => RenderPlayerCard(p, selfPartyTone, teamTones, isEnemyTeam, relationLabels, encounterIndex, latestSelfGameId, idx)).ToList();
 
         return new Div
         {

@@ -1,6 +1,6 @@
-# 桌上英雄联盟 · AwAUI (v4.0.0)
+# 桌上英雄联盟 · AwAUI (v4.1.0)
 
-[![Version](https://img.shields.io/badge/version-4.0.0-2563eb)](#)
+[![Version](https://img.shields.io/badge/version-4.1.0-2563eb)](#)
 [![.NET 11](https://img.shields.io/badge/.NET-11%20%7C%20C%23%2015-512bd4)](#环境准备推荐-mise-零污染管理)
 [![AwAUI](https://img.shields.io/badge/AwAUI-0.3.32%20GPU%20RHI-0f766e)](#v40-第一性原理重构与核心亮点)
 [![AwA.Arc](https://img.shields.io/badge/AwA.Arc-0.3.11-7c3aed)](#v40-第一性原理重构与核心亮点)
@@ -13,7 +13,7 @@
 >
 > | 分支 | 技术栈 | 版本 | 状态 |
 > | :--- | :--- | :--- | :--- |
-> | `main` | .NET 11 / C# 15 + AwAUI 0.3.32 | **v4.0.0** | 当前主线（Active） |
+> | `main` | .NET 11 / C# 15 + AwAUI 0.3.32 | **v4.1.0** | 当前主线（Active） |
 > | `zig-v3.2.0` | Zig 0.16 + Native SDK + Vue 3 | **v3.2.0** | 冻结归档 |
 > | `rust-v2.0.0` | Rust + Tauri 2 + Vue 3 | **v2.0.0** | 冻结归档（导入自 `LOL-desktop@1b852c2`，已移除原私钥） |
 >
@@ -150,7 +150,7 @@ dotnet run --project src/LolDesktop.App/LolDesktop.App.csproj -- --fixture
 pwsh -NoProfile -File scripts/package-release.ps1
 mise run pack
 
-# 输出：dist/LolDesktop-4.0.0-win-x64.exe 与 dist/LolDesktop-4.0.0-win-x64.exe.sha256
+# 输出：dist/LolDesktop-4.1.0-win-x64.exe 与 dist/LolDesktop-4.1.0-win-x64.exe.sha256
 ```
 
 常用参数与环境变量（见 [`scripts/package-release.ps1`](scripts/package-release.ps1)）：
@@ -158,7 +158,7 @@ mise run pack
 | 选项 / 环境变量 | 说明 |
 | :--- | :--- |
 | `-Rid win-x64 \| win-arm64` | 目标平台（可选，默认按本机架构自动识别）。本机同架构默认启用单文件 NativeAOT，跨架构自动回退为自包含 + 部分裁剪（`PublishTrimmed=true`、`TrimMode=partial`）。 |
-| `-Version 4.0.0` | 覆盖产物版本号（可选，默认读取 [`Directory.Build.props`](Directory.Build.props) 中的 `<Version>`）。 |
+| `-Version 4.1.0` | 覆盖产物版本号（可选，默认读取 [`Directory.Build.props`](Directory.Build.props) 中的 `<Version>`）。 |
 | `-Archive` | 在单文件 NativeAOT 模式下同时生成 `.zip` 压缩包与 `.zip.sha256`。 |
 | `-SkipArchive` | 在非 AOT 多文件回退模式下跳过 zip 压缩，仅输出独立可运行目录。 |
 | `$env:LOLDESKTOP_AOT='false'` | 未安装 VC++ 链接器且未准备 `xwin` 时，显式回退为自包含 + 裁剪多文件模式打包（可选值：`auto` / `true` / `false`）。 |

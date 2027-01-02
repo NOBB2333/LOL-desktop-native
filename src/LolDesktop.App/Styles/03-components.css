@@ -892,29 +892,7 @@
   background: var(--lol-red-soft);
 }
 
-.lol-skill-seq {
-  display: flex; flex-direction: row; flex-wrap: wrap; gap: 4px;
-}
-.lol-skill-cell {
-  display: flex; flex-direction: column; align-items: center; gap: 2px;
-}
-.lol-skill-box {
-  width: 24px; height: 24px;
-  border-radius: 5px;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 11px; font-weight: 800; font-family: var(--lol-font-mono);
-  background: var(--lol-surface-2);
-  border: 1px solid var(--lol-border);
-  color: var(--arc-foreground);
-}
-.lol-skill-q { background: var(--lol-blue-soft); border-color: var(--lol-blue-border); color: var(--lol-blue); }
-.lol-skill-w { background: var(--lol-win-soft); border-color: var(--lol-win-border); color: var(--lol-win); }
-.lol-skill-e { background: var(--lol-amber-soft); border-color: var(--lol-amber-border); color: var(--lol-amber); }
-.lol-skill-r { background: var(--lol-accent-soft); border-color: var(--lol-accent); color: var(--lol-accent); }
-.lol-skill-missed {
-  border-color: var(--lol-amber);
-  box-shadow: 0 0 0 1px var(--lol-amber);
-}
+/* Skill order visuals live in 04-workbench.css (.lol-skill-matrix*, shared by build + review panels). */
 
 .lol-vision-row {
   display: flex; flex-direction: row; align-items: center; gap: 8px;
@@ -1082,3 +1060,434 @@
   .lol-coplayer-grid { grid-template-columns: 1fr; }
   .lol-vision-bars { grid-template-columns: 1fr; }
 }
+
+/* ==========================================================================
+   v4.1 Analytics & Coach Suite: AI Coach, Highlight Bookmarks,
+   Climb Trajectory, 7x8 Win-Rate Heatmap & Composable Match Filter Bar
+   ========================================================================== */
+
+/* AI Deep Coach Panel (C8) */
+.lol-ai-card {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-surface-1);
+  border: 1px solid var(--lol-border);
+}
+.lol-ai-head {
+  display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  column-gap: 10px; row-gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--lol-border-subtle);
+}
+.lol-ai-body {
+  padding: 10px 12px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-surface-2);
+  border: 1px solid var(--lol-border-subtle);
+  max-height: 460px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.lol-ai-empty {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 14px 12px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-surface-2);
+  border: 1px dashed var(--lol-border);
+}
+.lol-ai-error {
+  display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-amber-soft);
+  border: 1px solid var(--lol-amber-border);
+}
+.lol-ai-foot {
+  display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--lol-border-subtle);
+}
+
+/* Highlight Bookmarks Panel (C10) */
+.lol-hl-panel {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-surface-1);
+  border: 1px solid var(--lol-border);
+}
+.lol-hl-list {
+  display: flex; flex-direction: column; gap: 6px;
+}
+.lol-hl-row {
+  display: flex; flex-direction: row; align-items: center; gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-surface-2);
+  border: 1px solid var(--lol-border-subtle);
+  transition: border-color var(--lol-dur-fast) var(--lol-ease-out),
+              background-color var(--lol-dur-fast) var(--lol-ease-out);
+}
+.lol-hl-row-clickable { cursor: pointer; }
+.lol-hl-row-clickable:hover {
+  border-color: var(--lol-accent-border);
+  background: var(--lol-accent-soft);
+}
+.lol-hl-clock {
+  width: 48px; flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--lol-surface-1);
+  border: 1px solid var(--lol-border);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; color: var(--arc-foreground);
+}
+.lol-hl-pill-penta {
+  background: var(--lol-gold-soft);
+  border-color: var(--lol-gold);
+  color: var(--lol-gold);
+  font-weight: 700;
+}
+.lol-hl-pill-steal {
+  background: var(--lol-blue-soft);
+  border-color: var(--lol-gold);
+  color: var(--lol-blue);
+  font-weight: 700;
+}
+.lol-hl-stars {
+  display: flex; flex-direction: row; align-items: center; gap: 3px; flex-shrink: 0;
+}
+.lol-hl-star {
+  width: 7px; height: 7px;
+  border-radius: var(--lol-r-pill);
+  background: var(--lol-border);
+}
+.lol-hl-star-lit {
+  background: var(--lol-gold);
+}
+
+/* Climb Trajectory & 7x8 Win-Rate Heatmap (C9) */
+.lol-climb-card {
+  gap: 12px;
+}
+.lol-climb-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.lol-climb-pane {
+  min-width: 0;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-surface-1);
+  border: 1px solid var(--lol-border-subtle);
+}
+.lol-climb-chart-wrap {
+  display: flex; flex-direction: column; gap: 4px;
+}
+.lol-climb-surface {
+  width: 100%; height: 148px;
+  border-radius: var(--lol-r-md);
+  border: 1px solid var(--lol-border-subtle);
+  background: var(--lol-surface-2);
+}
+.lol-climb-empty {
+  height: 148px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--lol-r-md);
+  border: 1px dashed var(--lol-border);
+  background: var(--lol-surface-2);
+}
+.lol-climb-legend-item {
+  display: flex; flex-direction: row; align-items: center; gap: 5px;
+}
+.lol-climb-swatch {
+  width: 14px; height: 3px; border-radius: var(--lol-r-pill); flex-shrink: 0;
+}
+.lol-climb-swatch-rank { background: var(--lol-blue); }
+.lol-climb-swatch-mmr { background: var(--lol-accent); }
+.lol-climb-swatch-base { background: var(--lol-amber); }
+.lol-climb-dot {
+  width: 7px; height: 7px; border-radius: var(--lol-r-pill); flex-shrink: 0;
+}
+.lol-climb-dot-win { background: var(--lol-win); }
+.lol-climb-dot-loss { background: var(--lol-red); }
+
+.lol-heatmap-grid {
+  display: flex; flex-direction: column; gap: 3px;
+}
+.lol-heatmap-row {
+  display: grid;
+  grid-template-columns: 36px repeat(8, minmax(0, 1fr));
+  gap: 3px;
+  align-items: center;
+}
+.lol-heatmap-day-label {
+  font-size: 10.5px; color: var(--arc-text-muted);
+  white-space: nowrap;
+}
+.lol-heatmap-hour-label {
+  font-size: 9.5px; color: var(--arc-text-muted);
+  text-align: center;
+  white-space: nowrap;
+}
+.lol-heatmap-cell {
+  height: 19px;
+  border-radius: 4px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 600;
+  border: 1px solid var(--lol-border-subtle);
+}
+.lol-heatmap-empty {
+  background: var(--lol-surface-2);
+  color: var(--arc-text-muted);
+}
+.lol-heatmap-high {
+  background: var(--lol-win-soft);
+  border-color: var(--lol-win-border);
+  color: var(--lol-win);
+}
+.lol-heatmap-mid {
+  background: var(--lol-accent-soft);
+  border-color: var(--lol-accent-border);
+  color: var(--lol-accent);
+}
+.lol-heatmap-low {
+  background: var(--lol-red-soft);
+  border-color: var(--lol-red-border);
+  color: var(--lol-red);
+}
+.lol-heatmap-legend-dot {
+  width: 9px; height: 9px;
+  border-radius: 3px;
+  border: 1px solid var(--lol-border-subtle);
+  flex-shrink: 0;
+}
+
+/* Composable Match Filter Bar (C10) */
+.lol-filter-bar {
+  display: flex; flex-direction: column; gap: 8px;
+}
+.lol-filter-head {
+  display: flex; flex-direction: row; flex-wrap: wrap; align-items: center;
+  column-gap: 8px; row-gap: 6px;
+}
+.lol-filter-toggle {
+  display: flex; flex-direction: row; align-items: center; gap: 6px;
+  height: 26px; padding: 0 10px;
+  border-radius: var(--lol-r-pill);
+  background: var(--lol-surface-1);
+  border: 1px solid var(--lol-border);
+  color: var(--arc-text-secondary);
+  font-size: 11.5px; font-weight: 600;
+  cursor: pointer; white-space: nowrap; flex-shrink: 0;
+  transition: border-color var(--lol-dur-fast) var(--lol-ease-out),
+              background-color var(--lol-dur-fast) var(--lol-ease-out);
+}
+.lol-filter-toggle:hover { border-color: var(--lol-accent-border); color: var(--arc-foreground); }
+.lol-filter-toggle-active {
+  background: var(--lol-accent-soft);
+  border-color: var(--lol-accent-border);
+  color: var(--lol-accent);
+}
+.lol-filter-count {
+  min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: var(--lol-r-pill);
+  background: var(--lol-accent);
+  color: oklch(0.99 0 0);
+  font-size: 10px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center;
+}
+.lol-filter-preset {
+  display: flex; flex-direction: row; align-items: center;
+  height: 24px;
+  border-radius: var(--lol-r-pill);
+  background: var(--lol-surface-1);
+  border: 1px solid var(--lol-border-subtle);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.lol-filter-preset-active {
+  background: var(--lol-accent-soft);
+  border-color: var(--lol-accent-border);
+  color: var(--lol-accent);
+}
+.lol-filter-preset-btn {
+  padding: 0 8px;
+  height: 100%;
+  display: flex; align-items: center;
+  font-size: 11px; font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+}
+.lol-filter-preset-del {
+  padding: 0 6px 0 2px;
+  height: 100%;
+  display: flex; align-items: center;
+  cursor: pointer;
+  color: var(--arc-text-muted);
+}
+.lol-filter-preset-del:hover { color: var(--lol-red); }
+.lol-filter-drawer {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-surface-1);
+  border: 1px solid var(--lol-border);
+}
+.lol-filter-group {
+  display: flex; flex-direction: row; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.lol-filter-actions {
+  display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--lol-border-subtle);
+}
+
+/* Dark Mode Contrast Tuning for v4.1 Analytics & Coach Suite */
+[data-arc-theme="dark"] .lol-filter-count { color: oklch(0.14 0.02 180); }
+[data-arc-theme="dark"] .lol-hl-pill-steal {
+  color: var(--lol-gold);
+  border-color: var(--lol-gold);
+}
+[data-arc-theme="dark"] .lol-heatmap-high {
+  background: oklch(0.28 0.065 152);
+  border-color: oklch(0.48 0.11 152);
+  color: oklch(0.84 0.13 152);
+}
+[data-arc-theme="dark"] .lol-heatmap-mid {
+  background: oklch(0.27 0.048 182);
+  border-color: oklch(0.47 0.085 180);
+  color: oklch(0.84 0.11 180);
+}
+[data-arc-theme="dark"] .lol-heatmap-low {
+  background: oklch(0.29 0.068 24);
+  border-color: oklch(0.50 0.12 26);
+  color: oklch(0.83 0.14 26);
+}
+
+@media (max-width: 980px) {
+  .lol-climb-grid { grid-template-columns: 1fr; }
+}
+
+/* ==========================================================================
+   Client First-Aid (客户端急救) — balanced in both the 284px Live rail and the
+   wide Client page: header row, 1-line caption, uniform 3-col safe row,
+   uniform 2-col high-risk row, inline full-width confirm bar & status bar.
+   ========================================================================== */
+.lol-firstaid { gap: 8px; }
+.lol-live-rail .lol-firstaid { padding: 12px; gap: 7px; }
+.lol-firstaid-head {
+  display: flex; flex-direction: row; align-items: center; gap: 7px;
+  min-width: 0;
+}
+.lol-firstaid-icon {
+  width: 24px; height: 24px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 6px;
+  background: var(--lol-accent-soft); border: 1px solid var(--lol-accent-border);
+  color: var(--lol-accent);
+}
+.lol-firstaid-pill {
+  height: 18px; padding: 0 7px; flex-shrink: 0;
+  display: inline-flex; align-items: center;
+  border-radius: var(--lol-r-pill);
+  background: var(--lol-surface-1); border: 1px solid var(--lol-border-subtle);
+  color: var(--arc-text-muted);
+  font-size: 10.5px; font-weight: 600; line-height: 1; white-space: nowrap;
+}
+.lol-firstaid-pill-demo {
+  background: var(--lol-amber-soft); border-color: var(--lol-amber-border); color: var(--lol-amber);
+}
+.lol-firstaid-caption {
+  white-space: normal; line-height: 1.4;
+  margin-top: -2px;
+}
+
+.lol-firstaid-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
+  max-width: 560px;
+}
+/* Responsive safe-action row: 3 equal columns when wide (>= 300px, e.g. ClientPage),
+   cleanly wraps to 2 equal buttons + 1 full-width button in the 284px LivePage right rail
+   so no 4-char CJK label ever truncates and no jagged empty half-row appears. */
+.lol-firstaid-grid-3 {
+  display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px;
+  max-width: 560px;
+}
+.lol-firstaid-grid-3 > .lol-firstaid-btn {
+  flex: 1 1 96px; min-width: 96px;
+}
+
+.lol-firstaid-btn {
+  height: 32px; min-width: 0; padding: 0 8px;
+  display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 5px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-surface-1); border: 1px solid var(--lol-border);
+  color: var(--arc-foreground);
+  cursor: pointer; overflow: hidden;
+  transition: background-color var(--lol-dur-fast) var(--lol-ease-out),
+              border-color var(--lol-dur-fast) var(--lol-ease-out),
+              color var(--lol-dur-fast) var(--lol-ease-out),
+              transform var(--lol-dur-press) var(--lol-ease-out);
+}
+.lol-firstaid-btn:active { transform: scale(0.97); }
+.lol-firstaid-btn-label {
+  font-size: 12px; font-weight: 600; line-height: 1;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.lol-firstaid-btn-danger {
+  background: var(--lol-red-soft); border-color: var(--lol-red-border); color: var(--lol-red);
+}
+.lol-firstaid-btn-armed {
+  background: var(--lol-red); border-color: var(--lol-red); color: oklch(0.99 0 0);
+}
+.lol-firstaid-btn-running {
+  background: var(--lol-accent-soft); border-color: var(--lol-accent-border); color: var(--lol-accent);
+  cursor: default;
+}
+.lol-firstaid-btn-disabled { opacity: 0.5; cursor: default; }
+@media (hover: hover) and (pointer: fine) {
+  .lol-firstaid-btn:hover { border-color: var(--lol-border-strong); background: var(--arc-ghost-raised-hover); }
+  .lol-firstaid-btn-danger:hover { background: var(--lol-red-soft); border-color: var(--lol-red); }
+  .lol-firstaid-btn-armed:hover { background: var(--lol-red); border-color: var(--lol-red); }
+  .lol-firstaid-btn-running:hover,
+  .lol-firstaid-btn-disabled:hover { border-color: var(--lol-border); background: var(--lol-surface-1); }
+}
+
+.lol-firstaid-confirm {
+  display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 8px 10px; max-width: 560px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-red-soft); border: 1px solid var(--lol-red-border);
+}
+.lol-firstaid-confirm-text {
+  flex: 1 1 160px; min-width: 0;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.lol-firstaid-confirm-actions {
+  display: flex; flex-direction: row; align-items: center; gap: 4px; flex-shrink: 0;
+}
+
+.lol-firstaid-status {
+  display: flex; flex-direction: row; align-items: center; gap: 6px;
+  padding: 6px 9px; max-width: 560px; min-width: 0;
+  border-radius: var(--lol-r-md); border: 1px solid var(--lol-border-subtle);
+  background: var(--lol-surface-1);
+}
+.lol-firstaid-status-ok { background: var(--lol-win-soft); border-color: var(--lol-win-border); color: var(--lol-win); }
+.lol-firstaid-status-err { background: var(--lol-red-soft); border-color: var(--lol-red-border); color: var(--lol-red); }
+.lol-firstaid-status-text {
+  flex: 1; min-width: 0;
+  font-size: 11.5px; font-weight: 600; line-height: 1.35;
+  white-space: normal;
+}
+
+[data-arc-theme="dark"] .lol-firstaid-btn { background: var(--lol-surface-1); border-color: var(--lol-border); }
+[data-arc-theme="dark"] .lol-firstaid-btn-danger { background: var(--lol-red-soft); border-color: var(--lol-red-border); color: var(--lol-red); }
+[data-arc-theme="dark"] .lol-firstaid-btn-armed { background: var(--lol-red); border-color: var(--lol-red); color: oklch(0.16 0.02 25); }
+[data-arc-theme="dark"] .lol-firstaid-btn-running { background: var(--lol-accent-soft); border-color: var(--lol-accent-border); color: var(--lol-accent); }

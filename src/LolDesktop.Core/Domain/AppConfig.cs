@@ -79,6 +79,9 @@ public sealed class AutomationConfig
     public List<int> PickChampionIds { get; set; } = [];
     public List<int> BanChampionIds { get; set; } = [];
     public bool AramGrab { get; set; }
+    public bool AramAutoTrade { get; set; }
+    public bool AramShowTeamSide { get; set; } = true;
+    public bool FlashOnD { get; set; } = true;
     public List<int> AramChampionIds { get; set; } = [];
     public int AramSwapDelaySeconds { get; set; } = AppConfigDefaults.DefaultAramSwapDelaySeconds;
     public int ShortcutSendIntervalMs { get; set; } = AppConfigDefaults.DefaultShortcutSendIntervalMs;
@@ -123,6 +126,23 @@ public sealed class AiConfig
     public bool AutomaticPregameAnalysis { get; set; }
 }
 
+public sealed class PrivacyConfig
+{
+    public bool StreamerMode { get; set; }
+    public bool AutoDetectStreamingApps { get; set; }
+    public bool MaskSelfName { get; set; }
+}
+
+public sealed class AiCoachConfig
+{
+    public bool Enabled { get; set; }
+    public string Provider { get; set; } = "deepseek";
+    public string BaseUrl { get; set; } = "https://api.deepseek.com";
+    public string ApiKey { get; set; } = "";
+    public string Model { get; set; } = "deepseek-chat";
+    public string Language { get; set; } = "zh-CN";
+}
+
 public sealed class AppConfig
 {
     public int Version { get; set; } = DomainConstants.CurrentConfigVersion;
@@ -132,6 +152,11 @@ public sealed class AppConfig
     public AutomationConfig Automation { get; set; } = new();
     public ProvidersConfig Providers { get; set; } = new();
     public AiConfig Ai { get; set; } = new();
+    public PrivacyConfig Privacy { get; set; } = new();
+    public AiCoachConfig AiCoach { get; set; } = new();
+    public IReadOnlyList<string> StatusMessagePresets { get; set; } = AppConfigDefaults.CreateDefaultStatusMessagePresets();
+    public IReadOnlyList<string> LootDisenchantWhitelist { get; set; } = [];
+    public IReadOnlyList<MatchFilterPreset> MatchFilterPresets { get; set; } = [];
 
     public static AppConfig CreateDefault() => new();
 }
@@ -227,6 +252,13 @@ public static class AppConfigDefaults
     public static int ClampShortcutRecentGames(int raw) =>
         Math.Clamp(raw <= 0 ? DefaultShortcutRecentGameCount : raw, 1, 10);
 
+    public static IReadOnlyList<string> CreateDefaultStatusMessagePresets() =>
+    [
+        "冲分中，欢迎组队",
+        "大乱斗娱乐局，不压力",
+        "暂离一会儿，马上回来"
+    ];
+
     public static bool MigrateInPlace(AppConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
@@ -239,6 +271,11 @@ public static class AppConfigDefaults
         config.Providers ??= new();
         config.Providers.Recording ??= new();
         config.Ai ??= new();
+        if (config.Privacy is null) { config.Privacy = new(); changed = true; }
+        if (config.AiCoach is null) { config.AiCoach = new(); changed = true; }
+        if (config.StatusMessagePresets is null) { config.StatusMessagePresets = CreateDefaultStatusMessagePresets(); changed = true; }
+        if (config.LootDisenchantWhitelist is null) { config.LootDisenchantWhitelist = []; changed = true; }
+        if (config.MatchFilterPresets is null) { config.MatchFilterPresets = []; changed = true; }
 
         int originalVersion = config.Version;
 

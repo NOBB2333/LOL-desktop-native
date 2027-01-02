@@ -12,43 +12,65 @@
         string? launchingId = _launchingId.Value;
         string? copiedId = _copiedId.Value;
         bool diagOpen = _diagOpen.Value;
+        string activeTab = _activeTab.Value;
     }
+
+    <!-- Persistent Compact Tab Bar Header -->
+    <div class="shrink-0 px-5 pt-3.5 pb-2.5 flex flex-col gap-2 border-b" style="background:var(--lol-surface-2);border-color:var(--lol-border);">
+        <div class="lol-row-between flex-wrap gap-2">
+            <div class="lol-row-tight">
+                @if (AppIconHelper.MarkImageSource is { } markHead)
+                {
+                    <Image Source="@markHead" Class="lol-icon-md rounded-md" />
+                }
+                <div class="lol-col-tight">
+                    <text class="lol-h1">客户端与工具箱</text>
+                    <text class="lol-caption">@(mode == DataMode.Fixture ? "当前为演示预览模式（确定性数据）" : conn.Status == ConnectionStatus.Connected ? $"已连接 {conn.RiotId} · {FormatUtils.RegionLabel(conn.PlatformId)}" : "未检测到运行中的英雄联盟客户端")</text>
+                </div>
+            </div>
+            <div class="lol-row-tight flex-wrap">
+                @if (conn.Status == ConnectionStatus.Connected)
+                {
+                    <Button Variant="ButtonVariant.Primary" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.Live)">
+                        <text>去看当前对局 →</text>
+                    </Button>
+                }
+                <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(e => _ = State.RefreshConnectionAsync())">
+                    <Icon Document="@ArcIcons.RefreshCw" Size="13px" />
+                    <text>重新探测</text>
+                </Button>
+                <Button Variant="@(conn.Status == ConnectionStatus.Connected ? ButtonVariant.Secondary : ButtonVariant.Primary)"
+                        Size="ControlSize.Small"
+                        OnClick="@(_ => State.SwitchMode(mode == DataMode.Live ? DataMode.Fixture : DataMode.Live))">
+                    <text>@(mode == DataMode.Live ? "切换到演示预览" : "切换到实时 LCU")</text>
+                </Button>
+            </div>
+        </div>
+        <div class="lol-row-between flex-wrap gap-2">
+            <SegmentedControl Size="ControlSize.Small"
+                              Options="@_clientTabOptions"
+                              Value="@activeTab"
+                              ValueChanged="@(v => _activeTab.Value = v)" />
+            <text class="lol-caption">@ClientTabHint(activeTab)</text>
+        </div>
+    </div>
 
     <ScrollPane Class="lol-scroll">
         <div class="lol-page-pad">
-            <!-- Hero -->
-            <div class="lol-panel">
-                <div class="lol-row-between flex-wrap">
-                    <div class="lol-row">
-                        @if (AppIconHelper.MarkImageSource is { } mark)
-                        {
-                            <Image Source="@mark" Class="lol-icon-xl rounded-lg" />
-                        }
-                        <div class="lol-col-tight">
-                            <text class="lol-h1">客户端与连接</text>
-                            <text class="lol-caption">@(mode == DataMode.Fixture ? "当前为演示预览模式（确定性数据）" : conn.Status == ConnectionStatus.Connected ? $"已连接 {conn.RiotId} · {FormatUtils.RegionLabel(conn.PlatformId)}" : "未检测到运行中的英雄联盟客户端")</text>
-                        </div>
-                    </div>
-                    <div class="lol-row-tight flex-wrap">
-                        @if (conn.Status == ConnectionStatus.Connected)
-                        {
-                            <Button Variant="ButtonVariant.Primary" Size="ControlSize.Small" OnClick="@(_ => State.ActivePage.Value = AppPage.Live)">
-                                <text>去看当前对局 →</text>
-                            </Button>
-                        }
-                        <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" OnClick="@(e => _ = State.RefreshConnectionAsync())">
-                            <Icon Document="@ArcIcons.RefreshCw" Size="13px" />
-                            <text>重新探测</text>
-                        </Button>
-                        <Button Variant="@(conn.Status == ConnectionStatus.Connected ? ButtonVariant.Secondary : ButtonVariant.Primary)"
-                                Size="ControlSize.Small"
-                                OnClick="@(_ => State.SwitchMode(mode == DataMode.Live ? DataMode.Fixture : DataMode.Live))">
-                            <text>@(mode == DataMode.Live ? "切换到演示预览" : "切换到实时 LCU")</text>
-                        </Button>
-                    </div>
-                </div>
-            </div>
-
+            @if (activeTab == "personalize")
+            {
+                <ProfilePersonalizePanel @key="@("cp-personalize")" State="@State" />
+            }
+            else if (activeTab == "loot")
+            {
+                <LootAndStorePanel @key="@("cp-loot")" State="@State" />
+            }
+            else if (activeTab == "inhouse")
+            {
+                <InhouseBalancerPanel @key="@("cp-inhouse")" State="@State" />
+            }
+            else
+            {
             <!-- Interactive Fixture Invariant Lab -->
             @if (mode == DataMode.Fixture)
             {
@@ -239,6 +261,7 @@
                     }
                 }
             </div>
+            }
         </div>
     </ScrollPane>
 </div>
@@ -246,6 +269,23 @@
 @code {
     public AppState State { get; set; } = null!;
 
+    private static readonly List<SegmentedOption> _clientTabOptions =
+    [
+        new("conn", "连接与诊断"),
+        new("personalize", "生涯个性化"),
+        new("loot", "战利品与蓝精"),
+        new("inhouse", "5v5与内战分队")
+    ];
+
+    private static string ClientTabHint(string tab) => tab switch
+    {
+        "personalize" => "更换生涯背景皮肤、召唤师图标、展示段位与勋章",
+        "loot" => "安全批量分解碎片、白名单保护与蓝精商城背包规划",
+        "inhouse" => "一键创建 5v5 训练营与 10 人内战精确平衡分队",
+        _ => "探测客户端启动入口、运行时连接状态与接口诊断"
+    };
+
+    private readonly State<string> _activeTab = new("conn");
     private readonly State<string?> _launchingId = new((string?)null);
     private readonly State<string?> _copiedId = new((string?)null);
     private readonly State<bool> _diagOpen = new(false);

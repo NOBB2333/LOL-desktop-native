@@ -11,7 +11,7 @@ namespace LolDesktop.App.Shell.Components;
 /// Deep match review panel consuming <see cref="ILolBackend.GetMatchReviewAsync"/>:
 /// 1. 14m five-lane MatchupBoard (gold diff, CS diff, damage share, verdict)
 /// 2. Completed item spike timeline vs lane opponent / lobby median
-/// 3. Skill order 1-18 badges &amp; late/missed ult inspection
+/// 3. 4-row Q/W/E/R × 18-level skill order matrix (<see cref="SkillOrderMatrix"/>) &amp; late/missed ult inspection
 /// 4. 10-minute vision buckets (placed / killed / control wards)
 /// 5. Key >=1500g 2-min TurnSwings &amp; role-aware benchmark range bars
 /// </summary>
@@ -380,63 +380,21 @@ public sealed partial class MatchReviewPanel : Component
             };
         }
 
-        string maxText = skill.MaxPriority.Count >= 2 ? $"主{skill.MaxPriority[0]}副{skill.MaxPriority[1]}" : "加点";
-        var badges = new List<Node>(3)
+        var headChildren = new List<Node>(2)
         {
-            new Div { Class = "lol-pill lol-pill-accent", Children = [new Text(maxText)] }
+            new Div
+            {
+                Key = "rv-skill-title",
+                Class = "lol-row-tight",
+                Children =
+                [
+                    new Icon(ArcIcons.Sparkles) { Size = "14px" },
+                    new Text("技能加点与大招检查") { Class = "lol-h3" }
+                ]
+            }
         };
-
-        if (skill.IsSingleRankUltChamp)
-        {
-            badges.Add(new Div { Class = "lol-tag lol-tag-info", Children = [new Text("变身/特殊英雄跳过检查")] });
-        }
-        else if (skill.HasLateUlt || skill.MissedUltLevels.Count > 0)
-        {
-            string lvList = string.Join("/", skill.MissedUltLevels);
-            badges.Add(new Div
-            {
-                Class = "lol-tag lol-tag-warning",
-                Children =
-                [
-                    new Icon(ArcIcons.TriangleAlert) { Size = "11px" },
-                    new Text($"6/11/16 级漏点或晚点大招（{lvList}级）")
-                ]
-            });
-        }
-        else
-        {
-            badges.Add(new Div { Class = "lol-tag lol-tag-positive", Children = [new Text("大招按时升级")] });
-        }
-
-        var seqNodes = new List<Node>(skill.LevelOrder.Count);
-        for (int i = 0; i < skill.LevelOrder.Count; i++)
-        {
-            string key = skill.LevelOrder[i];
-            int lv = i + 1;
-            string slotCls = key switch
-            {
-                "Q" => "lol-skill-box lol-skill-q",
-                "W" => "lol-skill-box lol-skill-w",
-                "E" => "lol-skill-box lol-skill-e",
-                "R" => "lol-skill-box lol-skill-r",
-                _ => "lol-skill-box"
-            };
-            bool isMissedUlt = skill.MissedUltLevels.Contains(lv);
-            seqNodes.Add(new Div
-            {
-                Key = $"sk-{lv}",
-                Class = "lol-skill-cell",
-                Children =
-                [
-                    new Text(lv.ToString(CultureInfo.InvariantCulture)) { Class = isMissedUlt ? "lol-amber lol-mono" : "lol-caption lol-mono", Style = "font-size:10px;" },
-                    new Div
-                    {
-                        Class = isMissedUlt ? $"{slotCls} lol-skill-missed" : slotCls,
-                        Children = [new Text(key)]
-                    }
-                ]
-            });
-        }
+        if (!string.IsNullOrWhiteSpace(skill.SummaryLabel))
+            headChildren.Add(new Text(skill.SummaryLabel) { Key = "rv-skill-summary", Class = "lol-caption lol-truncate" });
 
         return new Div
         {
@@ -444,25 +402,17 @@ public sealed partial class MatchReviewPanel : Component
             Class = "lol-panel-muted gap-2",
             Children =
             [
-                new Div
+                new Div { Class = "lol-row-between flex-wrap gap-2", Children = new NodeList(headChildren) },
+                new SkillOrderMatrix
                 {
-                    Class = "lol-row-between flex-wrap gap-2",
-                    Children =
-                    [
-                        new Div
-                        {
-                            Class = "lol-row-tight",
-                            Children =
-                            [
-                                new Icon(ArcIcons.Sparkles) { Size = "14px" },
-                                new Text("技能加点与大招检查") { Class = "lol-h3" }
-                            ]
-                        },
-                        new Div { Class = "lol-row-wrap", Children = new NodeList(badges) }
-                    ]
-                },
-                new Text(skill.SummaryLabel) { Class = "lol-caption" },
-                new Div { Class = "lol-skill-seq", Children = new NodeList(seqNodes) }
+                    Key = "rv-skill-matrix",
+                    Sequence = skill.LevelOrder,
+                    MaxPriority = skill.MaxPriority,
+                    MissedUltLevels = skill.MissedUltLevels,
+                    HasLateUlt = skill.HasLateUlt,
+                    IsSingleRankUltChamp = skill.IsSingleRankUltChamp,
+                    ShowUltCheck = true
+                }
             ]
         };
     }

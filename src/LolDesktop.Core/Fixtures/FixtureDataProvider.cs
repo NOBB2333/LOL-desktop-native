@@ -144,6 +144,214 @@ public static class FixtureDataProvider
 
     private static readonly DateTimeOffset FixtureMatchAnchor = new(2026, 12, 30, 14, 0, 0, TimeSpan.FromHours(8));
 
+    private static readonly IReadOnlyDictionary<int, string> ItemNames = new Dictionary<int, string>
+    {
+        [2055] = "控制守卫",
+        [3004] = "魔宗",
+        [3006] = "狂战士胫甲",
+        [3020] = "法师之靴",
+        [3026] = "守护天使",
+        [3031] = "无尽之刃",
+        [3036] = "多米尼克领主的致意",
+        [3047] = "铁板靴",
+        [3050] = "基克的聚合",
+        [3053] = "斯特拉克的挑战护手",
+        [3065] = "振奋盔甲",
+        [3071] = "黑色切割者",
+        [3072] = "饮血剑",
+        [3074] = "贪欲九头蛇",
+        [3078] = "三相之力",
+        [3085] = "卢安娜的飓风",
+        [3089] = "灭世者的死亡之帽",
+        [3094] = "疾射火炮",
+        [3100] = "巫妖之祸",
+        [3107] = "救赎",
+        [3109] = "骑士之誓",
+        [3110] = "冰霜之心",
+        [3111] = "水银之靴",
+        [3115] = "纳什之牙",
+        [3118] = "残疫",
+        [3124] = "鬼索的狂暴之刃",
+        [3135] = "虚空之杖",
+        [3153] = "破败王者之刃",
+        [3157] = "中娅沙漏",
+        [3158] = "明朗之靴",
+        [3161] = "朔极之矛",
+        [3190] = "钢铁烈阳之匣",
+        [3340] = "监视图腾",
+        [3363] = "远见改造",
+        [3364] = "神谕透镜",
+        [3508] = "夺萃之镰",
+        [3742] = "亡者的板甲",
+        [3877] = "血鸣",
+        [4628] = "视界专注",
+        [4645] = "影焰",
+        [6333] = "死亡之舞",
+        [6610] = "焚天",
+        [6655] = "卢登的伙伴",
+        [6672] = "海妖杀手",
+        [6692] = "星蚀"
+    };
+
+    private sealed record FixturePlayerPool(
+        (int Id, string Name, int Games, int Wins, int Level, int Points, string Grade, int Tokens)[] Champs);
+
+    // Distinct role-appropriate champion pools, games, win rates, and mastery progressions for all 10 lobby players.
+    private static readonly FixturePlayerPool[] PlayerPools =
+    [
+        // seed 0: 松间照#0721 (TOP)
+        new([(266, "暗裔剑魔", 48, 28, 22, 312_400, "S+", 3), (122, "诺克萨斯之手", 27, 15, 14, 146_800, "S", 2), (54, "熔岩巨兽", 19, 11, 9, 78_500, "A+", 1), (86, "德玛西亚之力", 12, 7, 7, 49_200, "A", 0)]),
+        // seed 1: 野区巡视员#JG (JUNGLE)
+        new([(64, "盲僧", 62, 36, 26, 388_600, "S+", 2), (76, "狂野女猎手", 29, 16, 12, 118_300, "S-", 1), (11, "无极剑圣", 18, 10, 8, 62_900, "A", 0), (163, "岩雀", 11, 6, 6, 41_400, "B+", 0)]),
+        // seed 2: 第七码头#MID (MIDDLE, self)
+        new([(103, "九尾妖狐", 58, 37, 24, 354_200, "S+", 3), (61, "发条魔灵", 34, 21, 15, 172_500, "S", 2), (134, "暗黑元首", 22, 12, 10, 89_700, "A+", 1), (163, "岩雀", 15, 9, 7, 54_100, "A", 0)]),
+        // seed 3: 今晚不空大#AD (BOTTOM)
+        new([(222, "暴走萝莉", 41, 23, 19, 241_800, "S", 2), (145, "虚空之女", 30, 17, 13, 131_200, "S-", 1), (81, "探险家", 17, 8, 8, 67_400, "A", 0)]),
+        // seed 4: 留灯给你#SUP (UTILITY)
+        new([(412, "魂锁典狱长", 74, 42, 29, 462_900, "S+", 3), (111, "深海泰坦", 31, 17, 16, 184_300, "S", 1), (12, "牛头酋长", 20, 11, 11, 95_600, "A+", 0), (53, "蒸汽机器人", 14, 8, 8, 58_300, "A", 0)]),
+        // seed 5: 一剑霜寒#TOP (TOP, enemy)
+        new([(164, "青钢影", 39, 20, 17, 208_700, "S", 1), (24, "武器大师", 24, 13, 11, 104_500, "A+", 1), (122, "诺克萨斯之手", 16, 8, 7, 56_800, "A", 0), (54, "熔岩巨兽", 11, 6, 5, 34_200, "B+", 0)]),
+        // seed 6: 河道观察者#233 (JUNGLE, enemy)
+        new([(76, "狂野女猎手", 46, 26, 21, 286_400, "S+", 2), (64, "盲僧", 28, 16, 13, 138_900, "S", 1), (163, "岩雀", 21, 12, 9, 82_100, "A+", 0), (11, "无极剑圣", 13, 6, 6, 44_700, "B+", 0)]),
+        // seed 7: 狐狸收藏家#MID (MIDDLE, enemy)
+        new([(7, "诡术妖姬", 53, 31, 23, 329_100, "S+", 2), (84, "离群之刺", 26, 15, 14, 152_600, "S", 1), (238, "影流之主", 19, 10, 8, 71_300, "A", 0), (157, "疾风剑豪", 14, 6, 7, 52_400, "B+", 0)]),
+        // seed 8: 四件套启动#ADC (BOTTOM, enemy)
+        new([(145, "虚空之女", 44, 24, 16, 194_500, "S", 2), (81, "探险家", 33, 17, 12, 122_800, "A+", 1), (222, "暴走萝莉", 23, 13, 10, 88_200, "A", 0)]),
+        // seed 9: 灯笼点一下#SUP (UTILITY, enemy)
+        new([(111, "深海泰坦", 36, 19, 14, 159_300, "S-", 1), (53, "蒸汽机器人", 25, 13, 10, 96_400, "A+", 0), (12, "牛头酋长", 15, 8, 6, 47_500, "A", 0), (412, "魂锁典狱长", 10, 5, 5, 31_800, "B+", 0)])
+    ];
+
+    private static (int First, int Second) SpellsForRole(string position, bool isEnemyVariant = false, bool isAram = false) =>
+        isAram
+            ? position switch
+            {
+                "TOP" or "JUNGLE" or "UTILITY" => (32, 4),
+                "BOTTOM" => (7, 4),
+                _ => (14, 4)
+            }
+            : position switch
+            {
+                "TOP" => (12, 4),
+                "JUNGLE" => (11, 4),
+                "MIDDLE" => (14, 4),
+                "BOTTOM" => (isEnemyVariant ? 7 : 21, 4),
+                "UTILITY" => (isEnemyVariant ? 14 : 3, 4),
+                _ => (14, 4)
+            };
+
+    private static string SpellName(int spellId) => spellId switch
+    {
+        1 => "Cleanse",
+        3 => "Exhaust",
+        4 => "Flash",
+        6 => "Ghost",
+        7 => "Heal",
+        11 => "Smite",
+        12 => "Teleport",
+        13 => "Clarity",
+        14 => "Ignite",
+        21 => "Barrier",
+        32 => "Mark",
+        _ => "Flash"
+    };
+
+    private static List<RuneSummary> RunesForRole(string position) => position switch
+    {
+        "TOP" => [new(8010, "征服者", "8000"), new(8444, "复苏之风", "8400")],
+        "JUNGLE" => [new(8010, "征服者", "8000"), new(8347, "星界洞悉", "8300")],
+        "BOTTOM" => [new(8008, "致命节奏", "8000"), new(8226, "法力流系带", "8200")],
+        "UTILITY" => [new(8439, "余震", "8400"), new(8345, "饼干配送", "8300")],
+        _ => [new(8112, "电刑", "8100"), new(8226, "法力流系带", "8200")]
+    };
+
+    private static (int Kills, int Deaths, int Assists, int Dmg, int Taken, int Gold, int Cs, int Heal, int TowerDmg, int Turrets, int WardsPlaced, int WardsKilled, int Vision)
+        RoleStats(int seat, int matchIdx, bool isWin, bool isAram, double wobble)
+    {
+        double factor = 1.0 + wobble;
+        double durScale = isAram ? 0.72 : 1.0;
+        double csScale = isAram ? 0.42 : 1.0;
+        double goldScale = isWin ? 1.0 : 0.87;
+        int k, d, a, dmg, taken, gold, cs, heal, towerDmg, turrets, wp, wk, vis;
+
+        switch (seat)
+        {
+            case 0: // TOP
+                k = Math.Max(1, (isWin ? 4 : 2) + ((matchIdx + 1) % 3));
+                d = Math.Max(1, (isWin ? 2 : 4) + (matchIdx % 3));
+                a = 4 + ((matchIdx * 2) % 5);
+                dmg = (int)(20500 * factor * durScale * (isWin ? 1.06 : 0.94));
+                taken = (int)(29500 * factor * durScale);
+                gold = (int)(12600 * goldScale * (1.0 + wobble * 0.4));
+                cs = Math.Max(45, (int)((196 + (matchIdx % 21) - (isWin ? 0 : 12)) * csScale));
+                heal = (int)(5800 * factor * durScale);
+                towerDmg = isWin ? 4600 + (matchIdx % 3) * 420 : 1900 + (matchIdx % 3) * 280;
+                turrets = isWin ? (matchIdx % 2 == 0 ? 2 : 1) : 1;
+                wp = 11 + (matchIdx % 4); wk = 3 + (matchIdx % 2); vis = 22 + (matchIdx % 6);
+                break;
+            case 1: // JUNGLE
+                k = Math.Max(1, (isWin ? 5 : 3) + (matchIdx % 4));
+                d = Math.Max(1, (isWin ? 2 : 4) + ((matchIdx + 1) % 3));
+                a = 7 + ((matchIdx * 2 + 1) % 6);
+                dmg = (int)(18200 * factor * durScale * (isWin ? 1.05 : 0.92));
+                taken = (int)(27800 * factor * durScale);
+                gold = (int)(12100 * goldScale * (1.0 + wobble * 0.4));
+                cs = Math.Max(38, (int)((152 + (matchIdx % 16) - (isWin ? 0 : 8)) * csScale));
+                heal = (int)(6900 * factor * durScale);
+                towerDmg = isWin ? 2200 + (matchIdx % 3) * 320 : 950 + (matchIdx % 2) * 250;
+                turrets = isWin ? 1 : 0;
+                wp = 13 + (matchIdx % 4); wk = 7 + (matchIdx % 4); vis = 31 + (matchIdx % 8);
+                break;
+            case 2: // MIDDLE
+                k = isWin ? 8 + (matchIdx % 3) : 4 + (matchIdx % 2);
+                d = isWin ? 2 + (matchIdx % 2) : 5 + (matchIdx % 2);
+                a = 6 + ((matchIdx * 2) % 6);
+                dmg = (int)(27400 * factor * durScale * (isWin ? 1.08 : 0.94));
+                taken = (int)(16400 * factor * durScale);
+                gold = (int)(13700 * goldScale * (1.0 + wobble * 0.4));
+                cs = Math.Max(48, (int)((208 + (matchIdx % 19) - (isWin ? 0 : 12)) * csScale));
+                heal = (int)(2900 * factor * durScale);
+                towerDmg = isWin ? 3300 + (matchIdx % 3) * 360 : 1400 + (matchIdx % 2) * 300;
+                turrets = isWin ? (matchIdx % 3 == 0 ? 2 : 1) : 0;
+                wp = 13 + (matchIdx % 4); wk = 4 + (matchIdx % 3); vis = 25 + (matchIdx % 7);
+                break;
+            case 3: // BOTTOM (ADC)
+                k = Math.Max(1, (isWin ? 6 : 3) + ((matchIdx + 2) % 4));
+                d = Math.Max(1, (isWin ? 2 : 4) + (matchIdx % 3));
+                a = 5 + ((matchIdx + 3) % 6);
+                dmg = (int)(28600 * factor * durScale * (isWin ? 1.07 : 0.93));
+                taken = (int)(14200 * factor * durScale);
+                gold = (int)(13900 * goldScale * (1.0 + wobble * 0.4));
+                cs = Math.Max(50, (int)((218 + (matchIdx % 21) - (isWin ? 0 : 14)) * csScale));
+                heal = (int)(2600 * factor * durScale);
+                towerDmg = isWin ? 5400 + (matchIdx % 3) * 520 : 2100 + (matchIdx % 3) * 300;
+                turrets = isWin ? 2 + (matchIdx % 2) : 1;
+                wp = 10 + (matchIdx % 4); wk = 3 + (matchIdx % 3); vis = 20 + (matchIdx % 6);
+                break;
+            default: // UTILITY (Support) — low CS, low gold, low damage share, highest vision & assists
+                k = isWin ? 1 + (matchIdx % 3) : matchIdx % 2;
+                d = Math.Max(1, (isWin ? 2 : 5) + (matchIdx % 3));
+                a = (isWin ? 13 : 8) + ((matchIdx * 2) % 6);
+                dmg = (int)(9600 * factor * durScale * (isWin ? 1.05 : 0.92));
+                taken = (int)(19800 * factor * durScale);
+                gold = (int)(8700 * goldScale * (1.0 + wobble * 0.35));
+                cs = isAram ? 18 + (matchIdx % 10) : 28 + (matchIdx % 13);
+                heal = (int)(3600 * factor * durScale);
+                towerDmg = isWin ? 680 + (matchIdx % 3) * 140 : 320 + (matchIdx % 2) * 110;
+                turrets = 0;
+                wp = 28 + (matchIdx % 9); wk = 11 + (matchIdx % 6); vis = 58 + (matchIdx % 15);
+                break;
+        }
+
+        if (isAram)
+        {
+            wp = 0;
+            wk = 0;
+            vis = 0;
+            gold = (int)((seat == 4 ? 10400 : 12100) * goldScale * (1.0 + wobble * 0.25));
+        }
+        return (k, d, a, dmg, taken, gold, cs, heal, towerDmg, turrets, wp, wk, vis);
+    }
+
     public static IReadOnlyList<MatchSummary> CreateMatches(FixturePreviewOptions? opts = null)
     {
         opts ??= new FixturePreviewOptions();
@@ -165,80 +373,90 @@ public static class FixtureDataProvider
             string selfChampName = Champions.FirstOrDefault(c => c.Id == selfChampId)?.Name ?? "九尾妖狐";
 
             var participants = new List<MatchParticipant>(10);
-            int allyKills = 0, allyDmg = 0;
             for (int seat = 0; seat < 5; seat++)
             {
                 var a = Allies[seat];
-                int k = Math.Max(1, (seat == 2 ? (isLoss ? 4 : 9) : 3 + ((i + seat) % 5)));
-                int d = Math.Max(1, isLoss ? 4 + (seat % 3) : 2 + ((i + seat) % 3));
-                int aCnt = 4 + ((i * 2 + seat) % 7);
-                int dmg = (int)(16000 + seat * 2500 + (seat == 2 ? 9000 : 0) * (1 + Wobble(i, seat)));
+                var st = RoleStats(seat, i, !isLoss, isAram, Wobble(i, seat));
                 int cid = seat == 2 ? selfChampId : a.ChampId;
                 string cname = seat == 2 ? selfChampName : a.Champ;
-                allyKills += k;
-                allyDmg += dmg;
+                var (sp1, sp2) = SpellsForRole(a.Pos, isEnemyVariant: false, isAram: isAram);
 
                 participants.Add(new MatchParticipant(
                     $"fixture-ally-{seat}", a.Name, a.Tag, false, cid, cname, "ally", selfTeam, a.Pos,
-                    k, d, aCnt, dmg, 14000 + seat * 2200, 11200 + seat * 800, 165 + seat * 12, !isLoss,
+                    st.Kills, st.Deaths, st.Assists, st.Dmg, st.Taken, st.Gold, st.Cs, !isLoss,
                     BuildItems(cid, i + seat, fullBuild: true),
-                    [new(seat == 1 ? 11 : 14), new(4)],
-                    [new(8112, "电刑", "8100"), new(8226, "法力流系带", "8200")],
-                    Heal: 2200 + seat * 600,
+                    [new(sp1), new(sp2)],
+                    RunesForRole(a.Pos),
+                    Heal: st.Heal,
                     DamageShare: 0.2,
                     DamageTakenShare: 0.2,
-                    TowerDamage: 1800 + seat * 650,
-                    TurretKills: seat == 0 || seat == 3 ? 2 : 1,
-                    WardsPlaced: 12 + seat * 3,
-                    WardsKilled: 3 + seat,
-                    VisionScore: 22 + seat * 5));
+                    TowerDamage: st.TowerDmg,
+                    TurretKills: st.Turrets,
+                    WardsPlaced: st.WardsPlaced,
+                    WardsKilled: st.WardsKilled,
+                    VisionScore: st.Vision));
             }
             for (int seat = 0; seat < 5; seat++)
             {
                 var e = Enemies[seat];
-                int k = Math.Max(1, isLoss ? 5 + ((i + seat) % 5) : 2 + ((i + seat) % 4));
-                int d = Math.Max(1, isLoss ? 2 + (seat % 2) : 5 + ((i + seat) % 3));
-                int aCnt = 3 + ((i + seat * 2) % 6);
-                int dmg = (int)(15000 + seat * 2100 * (1 + Wobble(i + 5, seat)));
+                var st = RoleStats(seat, i + 5, isLoss, isAram, Wobble(i + 5, seat));
+                var (sp1, sp2) = SpellsForRole(e.Pos, isEnemyVariant: true, isAram: isAram);
+
                 participants.Add(new MatchParticipant(
                     $"fixture-enemy-{seat}", e.Name, e.Tag, false, e.ChampId, e.Champ, "enemy", otherTeam, e.Pos,
-                    k, d, aCnt, dmg, 16500 + seat * 1800, 10800 + seat * 700, 152 + seat * 11, isLoss,
+                    st.Kills, st.Deaths, st.Assists, st.Dmg, st.Taken, st.Gold, st.Cs, isLoss,
                     BuildItems(e.ChampId, i + seat + 5, fullBuild: true),
-                    [new(seat == 1 ? 11 : 4), new(seat == 1 ? 4 : 12)],
-                    [new(8010, "征服者", "8000"), new(8444, "复苏之风", "8400")],
-                    Heal: 1800 + seat * 450,
+                    [new(sp1), new(sp2)],
+                    RunesForRole(e.Pos),
+                    Heal: st.Heal,
                     DamageShare: 0.2,
                     DamageTakenShare: 0.2,
-                    TowerDamage: 1200 + seat * 500,
-                    TurretKills: seat == 0 ? 1 : 0,
-                    WardsPlaced: 10 + seat * 2,
-                    WardsKilled: 2 + seat,
-                    VisionScore: 18 + seat * 4));
+                    TowerDamage: st.TowerDmg,
+                    TurretKills: st.Turrets,
+                    WardsPlaced: st.WardsPlaced,
+                    WardsKilled: st.WardsKilled,
+                    VisionScore: st.Vision));
             }
 
             // Recompute honest team shares
+            int allyKills = participants.Where(x => x.Side == "ally").Sum(x => x.Kills);
+            int allyDmg = participants.Where(x => x.Side == "ally").Sum(x => x.DamageDealt);
+            int allyTaken = participants.Where(x => x.Side == "ally").Sum(x => x.DamageTaken);
+            int enemyKills = participants.Where(x => x.Side == "enemy").Sum(x => x.Kills);
+            int enemyDmg = participants.Where(x => x.Side == "enemy").Sum(x => x.DamageDealt);
+            int enemyTaken = participants.Where(x => x.Side == "enemy").Sum(x => x.DamageTaken);
+
             participants = participants.Select(p =>
             {
                 bool sameAlly = p.Side == "ally";
-                int tk = sameAlly ? allyKills : participants.Where(x => x.Side == "enemy").Sum(x => x.Kills);
-                int td = sameAlly ? allyDmg : participants.Where(x => x.Side == "enemy").Sum(x => x.DamageDealt);
+                int tk = sameAlly ? allyKills : enemyKills;
+                int td = sameAlly ? allyDmg : enemyDmg;
+                int tdt = sameAlly ? allyTaken : enemyTaken;
                 return p with
                 {
                     DamageShare = td > 0 ? p.DamageDealt / (double)td : 0,
+                    DamageTakenShare = tdt > 0 ? p.DamageTaken / (double)tdt : 0,
                     KillParticipation = tk > 0 ? Math.Min(1.0, (p.Kills + p.Assists) / (double)tk) : null
                 };
             }).ToList();
 
             MatchParticipant self = participants[2];
             double duration = isAram ? 19.5 : 24 + (i % 10);
-            var bans = new List<BanSummary>
-            {
-                new(238, "影流之主", "", "ally", 1),
-                new(157, "疾风剑豪", "", "ally", 2),
-                new(517, "解脱者", "", "enemy", 3),
-                new(777, "封魔剑魂", "", "enemy", 4),
-                new(121, "虚空掠夺者", "", "enemy", 5)
-            };
+            var bans = isAram
+                ? new List<BanSummary>()
+                : new List<BanSummary>
+                {
+                    new(238, "影流之主", "", "ally", 1),
+                    new(157, "疾风剑豪", "", "ally", 2),
+                    new(122, "诺克萨斯之手", "", "ally", 3),
+                    new(53, "蒸汽机器人", "", "ally", 4),
+                    new(11, "无极剑圣", "", "ally", 5),
+                    new(517, "解脱者", "", "enemy", 6),
+                    new(777, "封魔剑魂", "", "enemy", 7),
+                    new(121, "虚空掠夺者", "", "enemy", 8),
+                    new(84, "离群之刺", "", "enemy", 9),
+                    new(24, "武器大师", "", "enemy", 10)
+                };
 
             list.Add(new MatchSummary(
                 gameId, self.ChampionId, self.ChampionName, self.Position, queueId, queueName,
@@ -249,7 +467,7 @@ public static class FixtureDataProvider
                 self.Items ?? [],
                 self.SummonerSpells ?? [],
                 self.Runes ?? [],
-                self.DamageDealt, self.DamageTaken, 0.21, self.Heal, self.GoldEarned, self.Cs,
+                self.DamageDealt, self.DamageTaken, self.DamageTakenShare, self.Heal, self.GoldEarned, self.Cs,
                 self.TowerDamage, self.TurretKills, i % 3 == 0,
                 self.DamageShare, self.KillParticipation,
                 isLoss ? (i == 6 ? "solid" : "struggling") : (i % 2 == 0 ? "carry" : "solid"),
@@ -442,10 +660,13 @@ public static class FixtureDataProvider
                 var items = (p.Items ?? []).Take(itemCount).Select(it => it.Id).ToList();
 
                 // Note: puuid intentionally empty ("") to match REAL Live Client Data allPlayers shape!
+                List<string> spellNames = p.SummonerSpells is { Count: >= 2 } ss
+                    ? [SpellName(ss[0].Id), SpellName(ss[1].Id)]
+                    : ["Teleport", "Flash"];
                 players.Add(new GameRecordingPlayer(
                     "", p.DisplayRiotId, team, p.ChampionName, p.ChampionId, p.Position,
                     lvl, k, d, a, cs, Math.Round(p.VisionScore * progress, 1),
-                    dead, Math.Round(respawn, 1), false, items, ["Flash", "Ignite"]));
+                    dead, Math.Round(respawn, 1), false, items, spellNames));
             }
 
             frames.Add(new GameRecordingFrame(
@@ -518,31 +739,52 @@ public static class FixtureDataProvider
         bool isPremade = false,
         string? premadeGroup = null)
     {
+        FixturePlayerPool pool = PlayerPools[Math.Clamp(seed, 0, PlayerPools.Length - 1)];
+        bool isEnemy = seed >= 5;
+        int roleSeat = seed % 5;
+        var (defaultSp1, defaultSp2) = SpellsForRole(info.Pos, isEnemyVariant: isEnemy);
+
         var recents = new List<RecentMatch>(10);
         for (int i = 0; i < 10; i++)
         {
             bool win = (i + seed) % 3 != 0;
             if (seed == 2 && i < 4) win = true; // 4-game win streak on self
             if (seed == 5 && i < 3) win = false; // 3-game loss streak on enemy top
-            int k = win ? 7 + (i % 4) : 3 + (i % 3);
-            int d = win ? 2 + (i % 2) : 6 + (i % 2);
-            int a = 6 + ((i + seed) % 6);
-            int dmg = 18000 + ((i * 1900 + seed * 700) % 14000);
+            bool isAram = i == 8;
+            var rcChamp = i == 0 ? pool.Champs[0] : pool.Champs[(i + seed) % pool.Champs.Length];
+            var st = RoleStats(roleSeat, i + seed * 3, win, isAram, Wobble(i + seed, roleSeat));
             int tk = win ? 28 : 19;
+            int teamDmg = isAram ? 105000 : 104000;
+            int teamTaken = isAram ? 108000 : 107000;
+            int teamGold = isAram ? 59000 : (win ? 59400 : 51800);
+            int teamCs = isAram ? 240 : (win ? 802 : 736);
+            int teamVision = isAram ? 0 : 154;
+
+            var (sp1, sp2) = SpellsForRole(info.Pos, isEnemyVariant: isEnemy, isAram: isAram);
+            // Preserve Flash D/F inconsistency detection on enemy top (seed == 5, i == 2)
+            if (seed == 5 && i == 2)
+                (sp1, sp2) = (4, 12);
+
+            double dmgShare = Math.Clamp(st.Dmg / (double)teamDmg, 0.06, 0.36);
+            double takenShare = Math.Clamp(st.Taken / (double)teamTaken, 0.09, 0.34);
+            double goldShare = Math.Clamp(st.Gold / (double)teamGold, 0.12, 0.28);
+            double csShare = Math.Clamp(st.Cs / (double)teamCs, 0.03, 0.33);
+            double visShare = teamVision > 0 ? Math.Clamp(st.Vision / (double)teamVision, 0.08, 0.48) : 0.0;
+
             recents.Add(new RecentMatch(
-                880100 + seed * 20 + i, i == 8 ? 450 : 420, info.ChampId, info.Champ,
-                i == 8 ? "极地大乱斗" : "单双排", info.Pos, k, d, a, i == 8 ? 19 : 27,
-                BuildItems(info.ChampId, i, fullBuild: true),
-                [new(info.Pos == "JUNGLE" ? 11 : (seed == 5 && i == 2 ? 4 : 14)), new(seed == 5 && i == 2 ? 12 : 4)],
-                [new(8112, "电刑", "8100")],
-                dmg, 16000 + i * 900, 3200, 11800, 178 + (i % 25),
-                0.22, Math.Min(1.0, (k + a) / (double)tk),
-                DamageTakenShare: 0.21, GoldShare: 0.21, CsShare: 0.22, VisionScoreShare: 0.20,
-                TeamSize: 5, TeamKills: tk, TeamDamageTaken: 82000,
-                EnemyMissingPings: 2 + (i % 3), VisionScore: 24 + i,
+                880100 + seed * 20 + i, isAram ? 450 : 420, rcChamp.Id, rcChamp.Name,
+                isAram ? "极地大乱斗" : "单双排", info.Pos, st.Kills, st.Deaths, st.Assists, isAram ? 19 : 27,
+                BuildItems(rcChamp.Id, i + seed, fullBuild: true),
+                [new(sp1), new(sp2)],
+                RunesForRole(info.Pos),
+                st.Dmg, st.Taken, st.Heal, st.Gold, st.Cs,
+                dmgShare, Math.Min(1.0, (st.Kills + st.Assists) / (double)tk),
+                DamageTakenShare: takenShare, GoldShare: goldShare, CsShare: csShare, VisionScoreShare: visShare,
+                TeamSize: 5, TeamKills: tk, TeamDamageTaken: teamTaken,
+                EnemyMissingPings: 2 + (i % 3), VisionScore: st.Vision,
                 EarlyDeathsWithEnemyJungler: info.Pos == "JUNGLE" ? null : (seed == 5 ? 2 : 0),
-                SoloKills: seed == 2 ? 2 : (i % 3 == 0 ? 1 : 0),
-                Performance: win && k >= 7 ? "carry" : (!win ? "struggling" : "solid"),
+                SoloKills: seed == 2 ? 2 : (info.Pos == "UTILITY" ? 0 : (i % 3 == 0 ? 1 : 0)),
+                Performance: win && (st.Kills >= 7 || (info.Pos == "UTILITY" && st.Assists >= 14)) ? "carry" : (!win ? "struggling" : "solid"),
                 Mvp: win && i == 0 ? "MVP" : null,
                 Win: win,
                 PlayedAt: DateTimeOffset.UtcNow.AddHours(-i * 4 - 2).ToString("O"),
@@ -553,12 +795,18 @@ public static class FixtureDataProvider
         double? surrenderRate = surrenderSample > 0
             ? recents.Count(r => r.GameEndedInSurrender == true && !r.Win) / (double)surrenderSample
             : null;
-        var masteries = new List<ChampionMasteryEntry>
-        {
-            new(info.ChampId, info.Champ, 18, 245_000 + seed * 12_000, FixtureMatchAnchor.AddDays(-1).ToUnixTimeMilliseconds(), "S+", 2),
-            new(61, "发条魔灵", 11, 98_000 + seed * 5_000, FixtureMatchAnchor.AddDays(-4).ToUnixTimeMilliseconds(), "S", 1),
-            new(103, "九尾妖狐", 9, 64_000 + seed * 3_000, FixtureMatchAnchor.AddDays(-9).ToUnixTimeMilliseconds(), "A+", 0)
-        };
+        var masteries = pool.Champs
+            .Take(3)
+            .Select((c, idx) => new ChampionMasteryEntry(
+                c.Id, c.Name, c.Level, c.Points,
+                FixtureMatchAnchor.AddDays(-(idx * 3 + 1 + (seed % 3))).ToUnixTimeMilliseconds(),
+                c.Grade, c.Tokens))
+            .OrderByDescending(m => m.ChampionPoints)
+            .ToList();
+        var topChampions = pool.Champs
+            .Take(3)
+            .Select(c => new ChampionUsage(c.Id, c.Name, c.Games, c.Wins, c.Wins / (double)Math.Max(1, c.Games)))
+            .ToList();
 
         double wr = info.W / (double)Math.Max(1, info.W + info.L);
         int recentWins = recents.Count(r => r.Win);
@@ -567,18 +815,18 @@ public static class FixtureDataProvider
 
         JunglePreference? jgPref = info.Pos == "JUNGLE"
             ? new JunglePreference(14, 9, 9 / 14.0, "tempo", "节奏带动型", "近 14 局均 3 级抓 6 次，偏好主动入侵", 3.6, 0.68, 6.2, 2.4, 2.1, 18.0,
-                [new(info.ChampId, info.Champ, 8, 5, 0.625), new(64, "盲僧", 4, 3, 0.75)], 8)
+                pool.Champs.Take(2).Select(c => new ChampionUsage(c.Id, c.Name, Math.Max(4, c.Games / 6), Math.Max(2, c.Wins / 6), c.Wins / (double)Math.Max(1, c.Games))).ToList(), 8)
             : null;
 
         return new PlayerProfile(
             puuid, puuid, info.Name, info.Tag, false, info.ChampId, info.Champ, 4560 + seed,
             180 + seed * 17, info.Pos,
-            [new(info.Pos == "JUNGLE" ? 11 : 14), new(4)],
+            [new(defaultSp1), new(defaultSp2)],
             info.Tier, info.Div, info.Lp, info.W, info.L,
             new RankQueueSummary("RANKED_SOLO_5x5", info.Tier, info.Div, info.Lp, info.W, info.L),
             new RankQueueSummary("RANKED_FLEX_SR", "EMERALD", "II", 45, 22, 18),
             recents,
-            [new(info.ChampId, info.Champ, 32, 19, 19 / 32.0), new(61, "发条魔灵", 14, 8, 8 / 14.0), new(103, "九尾妖狐", 9, 5, 5 / 9.0)],
+            topChampions,
             new ScoreBreakdown(totalScore, 100,
                 [new("base", "基础分", 35, 35, "固定基线"), new("recent", "近期胜率", Math.Round(recentWins / 10.0 * 450) / 10.0, 45, $"{recentWins}/10 胜"), new("kda", "场均 KDA", Math.Round(Math.Min(avgKda, 5.0) * 40) / 10.0, 20, $"{avgKda:F2}")]),
             jgPref,
@@ -739,8 +987,8 @@ public static class FixtureDataProvider
         IsPreview: true);
 
     public static ReleaseUpdate CreateSampleUpdate() => new(
-        "4.1.0",
-        "LolDesktop v4.1.0 (演示预览)",
+        "4.2.0",
+        "LolDesktop v4.2.0 (演示预览)",
         "2026-12-30T10:00:00Z",
         DomainConstants.ProjectUrl + "/releases",
         "- 原生 GPU 渲染观战 HUD\n- 统一 Core 单一真源，修复深色模式前景色对比度");
@@ -777,11 +1025,16 @@ public static class FixtureDataProvider
             new([3020], 6100, Math.Round(c.Wr + 0.008, 4), 0.68, "法师之靴"),
             new([3158], 1850, Math.Round(c.Wr + 0.002, 4), 0.21, "明朗之靴")
         };
+        var (sp1, sp2) = SpellsForRole(position);
         var spells = normMode == "aram"
-            ? new List<BuildSpellCombo> { new([32, 4], 4820, Math.Round(c.Wr + 0.01, 4), 0.61), new([14, 4], 2190, c.Wr, 0.28) }
+            ? new List<BuildSpellCombo> { new([32, 4], 4820, Math.Round(c.Wr + 0.01, 4), 0.61), new([sp1, sp2], 2190, c.Wr, 0.28) }
             : normMode == "arena"
                 ? new List<BuildSpellCombo> { new([2201, 2202], 3100, c.Wr, 0.88) }
-                : new List<BuildSpellCombo> { new([14, 4], 7120, Math.Round(c.Wr + 0.009, 4), 0.64), new([12, 4], 3480, c.Wr, 0.31) };
+                : new List<BuildSpellCombo>
+                {
+                    new([sp1, sp2], 7120, Math.Round(c.Wr + 0.009, 4), 0.64),
+                    new([sp1 == 12 ? 14 : 12, 4], 3480, c.Wr, 0.31)
+                };
         var skills = new List<BuildSkillOrder>
         {
             new(["Q", "E", "W", "Q", "Q", "R", "Q", "W", "Q", "W", "R", "W", "W", "E", "E"], ["Q", "W", "E"], 6420, Math.Round(c.Wr + 0.014, 4), 0.67)
@@ -835,15 +1088,195 @@ public static class FixtureDataProvider
         new(203, "疾速施法", "silver", "A", 21500, 0.532, 0.25, [81, 103, 61])
     ];
 
+    // v4.1 Full Feature Suite Deterministic Fixtures
+
+    public static IReadOnlyList<ChampionSkinEntry> CreateChampionSkins(int championId = 103)
+    {
+        FixtureChamp c = Champions.FirstOrDefault(x => x.Id == championId) ?? Champions[2];
+        int b = c.Id * 1000;
+        if (c.Id == 103)
+        {
+            // Verified real CommunityDragon Ahri skin IDs so preview splashes match their real artwork.
+            return
+            [
+                new(103000, 103, "经典造型 九尾妖狐", "/lol-game-data/assets/v1/champion-splashes/103/103000.jpg", true, true, "kNoRarity"),
+                new(103027, 103, "灵魂莲华 阿狸", "/lol-game-data/assets/v1/champion-splashes/103/103027.jpg", false, true, "kLegendary"),
+                new(103014, 103, "星之守护者 阿狸", "/lol-game-data/assets/v1/champion-splashes/103/103014.jpg", false, true, "kEpic"),
+                new(103003, 103, "焰尾妖狐 阿狸", "/lol-game-data/assets/v1/champion-splashes/103/103003.jpg", false, true, "kNoRarity"),
+                new(103002, 103, "暗影妖狐 阿狸", "/lol-game-data/assets/v1/champion-splashes/103/103002.jpg", false, false, "kNoRarity"),
+                new(103001, 103, "高丽风情 阿狸", "/lol-game-data/assets/v1/champion-splashes/103/103001.jpg", false, false, "kNoRarity")
+            ];
+        }
+
+        return
+        [
+            new(b, c.Id, $"经典造型 {c.Name}", $"/lol-game-data/assets/v1/champion-splashes/{c.Id}/{b}.jpg", true, true, "kNoRarity"),
+            new(b + 1, c.Id, $"{c.Name} 皮肤 #1", $"/lol-game-data/assets/v1/champion-splashes/{c.Id}/{b + 1}.jpg", false, true, "kEpic"),
+            new(b + 2, c.Id, $"{c.Name} 皮肤 #2", $"/lol-game-data/assets/v1/champion-splashes/{c.Id}/{b + 2}.jpg", false, true, "kLegendary"),
+            new(b + 3, c.Id, $"{c.Name} 皮肤 #3", $"/lol-game-data/assets/v1/champion-splashes/{c.Id}/{b + 3}.jpg", false, false, "kMythic")
+        ];
+    }
+
+    public static ChatPresenceState CreateChatPresence() => new(
+        "chat",
+        "冲分中，欢迎组队",
+        "DIAMOND",
+        "III");
+
+    public static IReadOnlyList<LootItemSummary> CreateLootItems() =>
+    [
+        new("CHAMPION_RENTAL_103", "CHAMPION_RENTAL_103", "champion_103", "九尾妖狐碎片", "九尾妖狐", "CHAMPION_RENTAL", "CHAMPION", 2, 630, "CHAMPION_RENTAL_disenchant", true, false),
+        new("CHAMPION_RENTAL_238", "CHAMPION_RENTAL_238", "champion_238", "影流之主碎片", "影流之主", "CHAMPION_RENTAL", "CHAMPION", 2, 960, "CHAMPION_RENTAL_disenchant", false, false),
+        new("CHAMPION_RENTAL_157", "CHAMPION_RENTAL_157", "champion_157", "疾风剑豪碎片", "疾风剑豪", "CHAMPION_RENTAL", "CHAMPION", 1, 630, "CHAMPION_RENTAL_disenchant", false, false),
+        new("SKIN_RENTAL_103015", "SKIN_RENTAL_103015", "skin_103015", "灵魂莲华 阿狸", "灵魂莲华 阿狸", "SKIN_RENTAL", "SKIN", 1, 364, "SKIN_RENTAL_disenchant", false, false),
+        new("SKIN_RENTAL_64004", "SKIN_RENTAL_64004", "skin_64004", "至高之拳 李青", "至高之拳 李青", "SKIN_RENTAL", "SKIN", 1, 270, "SKIN_RENTAL_disenchant", false, false),
+        new("MATERIAL_key", "MATERIAL_key", "key", "海克斯科技符石", "海克斯科技符石", "MATERIAL", "CHEST", 3, 0, "", false, true),
+        new("CHAMPION_RENTAL_LOCKED", "CHAMPION_RENTAL_LOCKED", "champion_locked", "限定不可分解碎片", "不可分解碎片", "CHAMPION_RENTAL", "CHAMPION", 1, 480, "CHAMPION_RENTAL_disenchant", true, true)
+    ];
+
+    public static IReadOnlyList<StoreChampionOffer> CreateStoreChampionOffers() =>
+    [
+        new(86, "德玛西亚之力", 450, false),
+        new(11, "无极剑圣", 450, false),
+        new(54, "熔岩巨兽", 1350, false),
+        new(53, "蒸汽机器人", 1350, false),
+        new(61, "发条魔灵", 3150, false),
+        new(24, "武器大师", 3150, false),
+        new(103, "九尾妖狐", 3150, true),
+        new(238, "影流之主", 4800, false),
+        new(163, "岩雀", 4800, false),
+        new(145, "虚空之女", 6300, false),
+        new(164, "青钢影", 4800, false, IsFreeOrLoyalty: true)
+    ];
+
+    public static IReadOnlyList<InhousePlayerEntry> CreateInhouseRoster() =>
+    [
+        new("ih-1", "北风起#TOP", 2450, "钻石 IV", "TOP", 266),
+        new("ih-2", "山河远#TOP", 2180, "翡翠 III", "TOP", 164),
+        new("ih-3", "野区巡查#JG", 2360, "翡翠 I", "JUNGLE", 64),
+        new("ih-4", "河道蟹王#JG", 2520, "钻石 III", "JUNGLE", 76),
+        new("ih-5", "第七码头#MID", 2610, "钻石 II", "MIDDLE", 103),
+        new("ih-6", "发条学徒#MID", 2240, "翡翠 II", "MIDDLE", 61),
+        new("ih-7", "四件套启动#AD", 2410, "钻石 IV", "BOTTOM", 145),
+        new("ih-8", "暴击艺术家#AD", 2120, "翡翠 III", "BOTTOM", 222),
+        new("ih-9", "留灯给你#SUP", 2390, "翡翠 I", "UTILITY", 412),
+        new("ih-10", "深海锚点#SUP", 2270, "翡翠 II", "UTILITY", 111)
+    ];
+
+    public static AiCoachReport CreateSampleAiCoachReport(long gameId = 880210) => new(
+        gameId,
+        "fixture-ally-2",
+        "deepseek",
+        "deepseek-chat",
+        """
+        ## 本局总评
+        本局你使用九尾妖狐在中路保持了稳定的伤害占比与游走节奏，中期围绕小龙团战的技能衔接尤为关键。补刀与真眼投入仍有小幅提升空间。
+
+        ## 关键节点复盘
+        - **11:00 左右**：首轮河道碰撞后成功拉开经济差，继续保持先推线再靠拢的节奏。
+        - **14:00 对线节点**：经济与补刀处于主动位置，但第二件成装节奏可再提早约 1 分钟。
+        - **20:00 团战窗口**：抓机会能力不错，注意进场前留好灵魄突袭最后一段用于撤离或收割。
+
+        ## 下局可执行改进
+        1. 前 14 分钟每次回家尽量携带 1 枚控制守卫，确保下半河道视野连续覆盖。
+        2. 推线后 8 秒内优先观察打野动向再决定游走，减少无收益蹭线损耗。
+        3. 20 分钟后团战前先等前排控住关键目标再交魅惑妖术，提高爆发命中率。
+        """,
+        FixtureMatchAnchor.ToString("O"),
+        1184);
+
+    public static IReadOnlyList<MatchSummary> CreateClimbTrajectoryMatches()
+    {
+        var rankedBase = CreateMatches().Where(m => m.QueueId == 420).ToList();
+        // 20 deterministic ranked games across 2 weeks, all 7 days, and 5 time buckets (UTC+8).
+        // Strong window: 周一 18-21 (3W/1L = 75% WR). Weak late-night window: 周五 21-24 (1W/3L = 25% WR).
+        (DateTimeOffset PlayedAt, bool Win)[] schedule =
+        [
+            (new(2026, 12, 14, 18, 25, 0, TimeSpan.FromHours(8)), true),  // Mon 18-21 (W 1/1)
+            (new(2026, 12, 14, 19, 30, 0, TimeSpan.FromHours(8)), true),  // Mon 18-21 (W 2/2)
+            (new(2026, 12, 15, 19, 10, 0, TimeSpan.FromHours(8)), false), // Tue 18-21 (L 0/1)
+            (new(2026, 12, 16, 15, 40, 0, TimeSpan.FromHours(8)), true),  // Wed 15-18 (W 1/1)
+            (new(2026, 12, 17, 19, 20, 0, TimeSpan.FromHours(8)), true),  // Thu 18-21 (W 1/1)
+            (new(2026, 12, 18, 21, 35, 0, TimeSpan.FromHours(8)), false), // Fri 21-24 (L 0/1)
+            (new(2026, 12, 18, 22, 45, 0, TimeSpan.FromHours(8)), false), // Fri 21-24 (L 0/2)
+            (new(2026, 12, 19, 13, 15, 0, TimeSpan.FromHours(8)), true),  // Sat 12-15 (W 1/1)
+            (new(2026, 12, 19, 19, 50, 0, TimeSpan.FromHours(8)), false), // Sat 18-21 (L 0/1)
+            (new(2026, 12, 20, 0, 40, 0, TimeSpan.FromHours(8)), false),  // Sun 00-03 (L 0/1)
+            (new(2026, 12, 21, 18, 50, 0, TimeSpan.FromHours(8)), false), // Mon 18-21 (L 2/3)
+            (new(2026, 12, 21, 19, 55, 0, TimeSpan.FromHours(8)), true),  // Mon 18-21 (W 3/4 = 75%)
+            (new(2026, 12, 22, 20, 05, 0, TimeSpan.FromHours(8)), true),  // Tue 18-21 (W 1/2 = 50%)
+            (new(2026, 12, 23, 16, 20, 0, TimeSpan.FromHours(8)), false), // Wed 15-18 (L 1/2 = 50%)
+            (new(2026, 12, 24, 19, 45, 0, TimeSpan.FromHours(8)), false), // Thu 18-21 (L 1/2 = 50%)
+            (new(2026, 12, 25, 21, 20, 0, TimeSpan.FromHours(8)), true),  // Fri 21-24 (W 1/3)
+            (new(2026, 12, 25, 22, 50, 0, TimeSpan.FromHours(8)), false), // Fri 21-24 (L 1/4 = 25%)
+            (new(2026, 12, 26, 14, 10, 0, TimeSpan.FromHours(8)), false), // Sat 12-15 (L 1/2 = 50%)
+            (new(2026, 12, 26, 19, 15, 0, TimeSpan.FromHours(8)), true),  // Sat 18-21 (W 1/2 = 50%)
+            (new(2026, 12, 27, 16, 10, 0, TimeSpan.FromHours(8)), true)   // Sun 15-18 (W 1/1)
+        ];
+
+        var list = new List<MatchSummary>(schedule.Length);
+        for (int i = 0; i < schedule.Length; i++)
+        {
+            MatchSummary m = rankedBase[i % rankedBase.Count];
+            var (playedAt, win) = schedule[i];
+            list.Add(m with
+            {
+                GameId = 881000 + i,
+                Result = win ? "胜利" : "失败",
+                PlayedAt = playedAt.ToString("O"),
+                Participants = m.Participants
+                    .Select(p => p with { Win = string.Equals(p.Side, "ally", StringComparison.OrdinalIgnoreCase) ? win : !win })
+                    .ToList()
+            });
+        }
+        return list;
+    }
+
+    public static IReadOnlyList<HighlightBookmark> CreateHighlightBookmarks(long gameId = 880210) =>
+    [
+        new(gameId, 245, "solokill", "九尾妖狐 单杀 诡术妖姬", "04:05 无助攻独立击杀", 2),
+        new(gameId, 660, "teamfight", "小龙坑团战（蓝3:1红）", "11:00–11:18 持续 18 秒", 3),
+        new(gameId, 1140, "turnswing", "转折窗口 19:00–21:00", "19:00-21:00 蓝方 +2400 经济", 3),
+        new(gameId, 1208, "triplekill", "九尾妖狐 三杀", "20:08 达成连续击杀", 3)
+    ];
+
+    public static IReadOnlyList<DuoSynergyHint> CreateDuoSynergies() =>
+    [
+        new("fixture-ally-1", "野区巡视员#JG", 6, 5, 0.8333,
+            [new(103, "九尾妖狐", 64, "盲僧", 4, 4, 1.0), new(61, "发条魔灵", 64, "盲僧", 2, 1, 0.5)],
+            "与 野区巡视员#JG 同队 6 局，5 胜（胜率 83%） · 常见组合：九尾妖狐+盲僧（4局）"),
+        new("fixture-ally-4", "留灯给你#SUP", 4, 3, 0.75,
+            [new(103, "九尾妖狐", 412, "魂锁典狱长", 3, 2, 0.6667)],
+            "与 留灯给你#SUP 同队 4 局，3 胜（胜率 75%） · 常见组合：九尾妖狐+魂锁典狱长（3局）")
+    ];
+
     private static List<ItemSummary> BuildItems(int champId, int seed, bool fullBuild)
     {
-        int[] pool = champId is 103 or 61 or 7 or 134 or 163 or 84
-            ? [6655, 3020, 4645, 3089, 3135, 3157, 3364]
-            : champId is 222 or 145
-                ? [3031, 3006, 3085, 3036, 3072, 3026, 3363]
-                : [6692, 3047, 3071, 6333, 3053, 3065, 3340];
+        int[] pool = champId switch
+        {
+            103 => [6655, 3020, 4645, 3089, 3135, 3157, 3364],
+            61 or 134 => seed % 2 == 0 ? [3118, 3020, 4628, 3089, 3135, 3157, 3364] : [6655, 3020, 4645, 3089, 3157, 3135, 3364],
+            7 or 84 or 163 => [3100, 3020, 4645, 3157, 3089, 3135, 3364],
+            76 => [3100, 3020, 4645, 3157, 3089, 3135, 3364],
+            266 => [6692, 3047, 6610, 6333, 3053, 3065, 3340],
+            164 => [3078, 3047, 3074, 3053, 6333, 3026, 3340],
+            122 => [6610, 3047, 3071, 3053, 3742, 3065, 3340],
+            24 => [3078, 3111, 6610, 3161, 6333, 3053, 3340],
+            54 => [3110, 3047, 3065, 3742, 3190, 3026, 3340],
+            86 => [3078, 3047, 3071, 3742, 3053, 3065, 3340],
+            64 => [6692, 3111, 6610, 3071, 6333, 3026, 3364],
+            11 => [3153, 3006, 3124, 6672, 6333, 3026, 3364],
+            157 or 238 => [6692, 3111, 3071, 6333, 3026, 3053, 3340],
+            222 => [3031, 3006, 3085, 3036, 3072, 3026, 3363],
+            145 => [6672, 3006, 3124, 3115, 3157, 3089, 3363],
+            81 => [3078, 3004, 3158, 3508, 3036, 3026, 3363],
+            412 => [3877, 3111, 3190, 3109, 3050, 2055, 3364],
+            111 => [3877, 3047, 3190, 3109, 3050, 3110, 3364],
+            12 or 53 => [3877, 3111, 3190, 3109, 3050, 3107, 3364],
+            _ => [6692, 3047, 3071, 6333, 3053, 3065, 3340]
+        };
         if (!fullBuild) pool = [..pool.Take(3)];
-        return pool.Select((id, slot) => new ItemSummary(id, $"装备 {id}", RecordingItemImageUrlSafe(id), slot)).ToList();
+        return pool.Select((id, slot) => new ItemSummary(id, ItemNames.GetValueOrDefault(id, $"装备 {id}"), RecordingItemImageUrlSafe(id), slot)).ToList();
     }
 
     private static string RecordingItemImageUrlSafe(int id) => FormatUtils.RecordingItemImageUrl(id);

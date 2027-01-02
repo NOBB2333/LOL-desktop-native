@@ -6,6 +6,11 @@
         bool compact = State.RailCollapsed.Value;
         ConnectionState conn = State.Connection.Value;
         DataMode mode = State.CurrentMode.Value;
+        bool privacyActive = State.PrivacyActive.Value;
+        bool maskSelf = privacyActive && State.Config.Privacy.MaskSelfName;
+        string displayAccountName = maskSelf
+            ? State.MaskDisplayName(conn.RiotId, null, 0, isSelf: true)
+            : conn.RiotId;
         string? err = State.ErrorBanner.Value;
         int moreErr = State.PendingErrorCount.Value;
         ImageSource? markIcon = AppIconHelper.MarkImageSource;
@@ -105,15 +110,21 @@
                 </div>
             }
 
-            <div class="lol-rail-utils">
-                <ThemeSwitcher Size="ControlSize.Small"
-                               Variant="ButtonVariant.Ghost"
-                               IsIconOnly="@compact"
-                               ShowLabel="@(!compact)"
-                               Text="@(State.IsDark.Value ? "深色" : "浅色")"
-                               OnToggle="@OnThemeToggled" />
+            <!-- Theme row: the icon-only ThemeSwitcher sits in a slot mirroring a nav item's icon column
+                 (expanded: 3px border + 11px pad + half of 17px icon, center 22.5px; compact: centered in
+                 the same 44px column), so its icon shares one vertical axis with the Settings icon. -->
+            <div class="@(compact ? "lol-rail-utils lol-rail-utils-compact" : "lol-rail-utils")">
+                <div class="lol-rail-theme-slot">
+                    <ThemeSwitcher Size="ControlSize.Small"
+                                   Variant="ButtonVariant.Ghost"
+                                   IsIconOnly="true"
+                                   ShowLabel="false"
+                                   Text="@(State.IsDark.Value ? "切换为浅色" : "切换为深色")"
+                                   OnToggle="@OnThemeToggled" />
+                </div>
                 @if (!compact)
                 {
+                    <text class="lol-rail-theme-label">@(State.IsDark.Value ? "深色模式" : "浅色模式")</text>
                     <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(e => _ = AppHost.OpenUriAsync(DomainConstants.ProjectUrl))">
                         <text>GitHub</text>
                     </Button>
@@ -149,6 +160,12 @@
                  @ondblclick="@OnTopbarDoubleClick" />
 
             <div class="@(OperatingSystem.IsWindows() ? "lol-topbar-right" : "lol-topbar-right lol-topbar-native-pad")">
+                <PresenceQuickMenu State="@State" />
+                <div class="@(privacyActive ? "lol-privacy-btn lol-privacy-btn-active" : "lol-privacy-btn")"
+                     @onclick="@(() => State.TogglePrivacyMode())">
+                    <Icon Document="@(privacyActive ? ArcIcons.EyeOff : ArcIcons.Eye)" Size="14px" />
+                    <text class="lol-caption font-semibold lol-nowrap">@(privacyActive ? "隐私中" : "隐私")</text>
+                </div>
                 <AnnouncementBell Backend="@State.Backend"
                                   Preferences="@State.Preferences.Value"
                                   OnMarkSeen="@(id => State.UpdatePreferences(p => p with { SeenAnnouncementId = id }))" />
@@ -159,11 +176,11 @@
                     <AssetIcon Backend="@State.Backend"
                                Kind="profile"
                                AssetId="@(conn.ProfileIconId ?? DomainConstants.DefaultProfileIconId)"
-                               Label="@conn.DisplayName"
+                               Label="@displayAccountName"
                                Size="sm"
                                Round="true" />
                     <div class="lol-col-tight min-w-0">
-                        <text class="lol-h3 leading-none lol-truncate">@conn.RiotId</text>
+                        <text class="lol-h3 leading-none lol-truncate">@displayAccountName</text>
                         <text class="lol-caption leading-none lol-truncate">@FormatUtils.PresenceLabel(conn.Presence, mode == DataMode.Fixture)</text>
                     </div>
                 </div>

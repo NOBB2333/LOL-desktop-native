@@ -23,6 +23,9 @@ public sealed partial class PlayerCard : Component
     public int RecentMatchLimit { get; set; } = 5;
     public int RecentColumns { get; set; } = 1;
     public bool IsDark { get; set; }
+    public bool PrivacyActive { get; set; }
+    public bool MaskSelfName { get; set; }
+    public int PlayerIndex { get; set; }
     public Action<PlayerProfile>? OnSelect { get; set; }
     public Action<long>? OnOpenMatch { get; set; }
     public Action<PlayerProfile>? OnFocusJungle { get; set; }
@@ -43,6 +46,9 @@ public sealed partial class PlayerCard : Component
         && RecentMatchLimit == o.RecentMatchLimit
         && RecentColumns == o.RecentColumns
         && IsDark == o.IsDark
+        && PrivacyActive == o.PrivacyActive
+        && MaskSelfName == o.MaskSelfName
+        && PlayerIndex == o.PlayerIndex
         && string.Equals(EncounterRelationLabel, o.EncounterRelationLabel, StringComparison.Ordinal)
         && ReferenceEquals(PlayerEncounters, o.PlayerEncounters)
         && (PlayerEncounters?.Count ?? 0) == (o.PlayerEncounters?.Count ?? 0)
@@ -66,6 +72,9 @@ public sealed partial class PlayerCard : Component
         RecentMatchLimit = o.RecentMatchLimit;
         RecentColumns = o.RecentColumns;
         IsDark = o.IsDark;
+        PrivacyActive = o.PrivacyActive;
+        MaskSelfName = o.MaskSelfName;
+        PlayerIndex = o.PlayerIndex;
         OnSelect = o.OnSelect;
         OnOpenMatch = o.OnOpenMatch;
         OnFocusJungle = o.OnFocusJungle;
@@ -158,7 +167,7 @@ public sealed partial class PlayerCard : Component
                             Class = "lol-row-tight min-w-0 flex-wrap",
                             Children = new NodeList(posRowNodes)
                         },
-                        new Text(p.RiotId) { Class = "lol-h3 lol-truncate" },
+                        new Text(PrivacyMasker.MaskName(p.RiotId, p.AssignedPosition, PlayerIndex, PrivacyActive, IsSelf, MaskSelfName)) { Class = "lol-h3 lol-truncate" },
                         new Div
                         {
                             Class = "lol-col-tight",

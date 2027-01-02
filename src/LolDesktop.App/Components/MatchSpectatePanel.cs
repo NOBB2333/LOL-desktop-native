@@ -66,6 +66,7 @@ public sealed partial class MatchSpectatePanel : Component
     private readonly State<int> _speed = new(4);
     private UiTimer? _playTimer;
     private long _lastGameId;
+    private PositionTrack? _track;
 
     protected override void OnMount()
     {
@@ -144,7 +145,14 @@ public sealed partial class MatchSpectatePanel : Component
         ApplyPendingSeek();
         double seconds = Math.Clamp(_cursorSeconds.Value, 0, Math.Max(1, Timeline.DurationSeconds));
         bool hasFrameDamage = TimelineEngine.FramesHaveDamage(Timeline.Frames);
+        bool hasFrameBuildingDamage = TimelineEngine.FramesHaveBuildingDamage(Timeline.Frames);
+        bool hasKillEvents = TimelineEngine.HasChampionKillEvents(Timeline.Events);
         bool hasRecording = Recording is { Frames.Count: > 0 };
+        if (_track is null || !ReferenceEquals(_track.Timeline, Timeline))
+            _track = PositionTrack.Build(Timeline);
+        PositionTrack track = _track;
+        // Final-game totals are only honest when the cursor sits at the end of the game.
+        bool atEnd = seconds >= Math.Max(0, Timeline.DurationSeconds - 1);
 
         var paired = LineupPairing.PairSeatsWithPlayers(Timeline.Participants, Match.Participants);
         var realSeats = LineupPairing.RealSeats(Timeline.Participants);
@@ -216,6 +224,44 @@ public sealed partial class MatchSpectatePanel : Component
 
         // 2. Row metric switcher bar
         string metric = _rowMetric.Value;
+        bool anySeatLacksItemEvents = realSeats.Any(s => !TimelineEngine.ParticipantHasItemEvents(Timeline.Events, s.ParticipantId));
+        var notes = new List<Node>(4);
+        if (metric is "damage" or "taken" && !hasFrameDamage)
+            notes.Add(new Div
+            {
+                Key = "sp-note-dmg",
+                Class = "lol-pill lol-pill-amber",
+                Children = [new Text(atEnd ? "该场时间轴不含分分钟伤害数据 · 当前为终局总账" : "该场时间轴不含分分钟伤害数据 · 拖到终局查看总账")]
+            });
+        if (metric == "tower" && !hasFrameBuildingDamage)
+            notes.Add(new Div
+            {
+                Key = "sp-note-tower",
+                Class = "lol-pill lol-pill-amber",
+                Children = [new Text(atEnd ? "终局塔伤" : "按推塔事件回放：击毁+协助塔数")]
+            });
+        if (metric == "items" && anySeatLacksItemEvents && !hasRecording)
+            notes.Add(new Div
+            {
+                Key = "sp-note-items",
+                Class = "lol-pill lol-pill-amber",
+                Children = [new Text(atEnd ? "时间轴无购买事件 · 终局装备" : "时间轴无购买事件，部分玩家仅能显示「终局装备」")]
+            });
+        if (!hasKillEvents && !hasRecording && !atEnd)
+            notes.Add(new Div
+            {
+                Key = "sp-note-kda",
+                Class = "lol-pill lol-pill-amber",
+                Children = [new Text("时间轴无击杀事件 · K/D/A 仅终局可见")]
+            });
+        if (hasRecording)
+            notes.Add(new Div
+            {
+                Key = "sp-note-rec",
+                Class = "lol-pill lol-pill-accent",
+                Children = [new Text("本局有本机录制 · 阵亡状态与装备跟随游标")]
+            });
+
         var rowbar = new Div
         {
             Class = "lol-rowbar",
@@ -245,46 +291,51 @@ public sealed partial class MatchSpectatePanel : Component
                 new Div
                 {
                     Class = "lol-row-tight flex-wrap",
-                    Children =
-                    [
-                        !hasFrameDamage
-                            ? new Div { Class = "lol-pill lol-pill-amber", Children = [new Text("输出 / 承伤为全场总账")] }
-                            : new Div(),
-                        hasRecording
-                            ? new Div { Class = "lol-pill lol-pill-accent", Children = [new Text("本局有本机录制 · 装备与 K/D/A 跟随游标")] }
-                            : new Div()
-                    ]
+                    Children = new NodeList(notes)
                 }
             ]
         };
 
-        // Normalize metric bar denominator against FINAL frame (so bars grow smoothly when scrubbing!)
-        int maxBar = 1;
-        if (metric is "damage" or "taken")
+        // Per-seat metric value at the cursor: real frame replay / real event replay, final totals ONLY at end-of-game,
+        // otherwise null (rendered as an honest "—"). Never a guessed ratio of the final number.
+        int? MetricValue(MatchTimelineParticipant s, string m, double t)
         {
-            if (hasFrameDamage && Timeline.Frames.Count > 0)
+            int idx = s.ParticipantId - 1;
+            paired.TryGetValue(s.ParticipantId, out MatchParticipant? p);
+            bool end = t >= Math.Max(0, Timeline.DurationSeconds - 1);
+            switch (m)
             {
-                var last = Timeline.Frames[^1];
-                var arr = metric == "damage" ? last.Damage : last.Taken;
-                maxBar = Math.Max(1, arr.DefaultIfEmpty(0).Max());
-            }
-            else
-            {
-                maxBar = Math.Max(1, realSeats.Select(s =>
-                {
-                    paired.TryGetValue(s.ParticipantId, out MatchParticipant? p);
-                    return metric == "damage" ? p?.DamageDealt ?? 0 : p?.DamageTaken ?? 0;
-                }).DefaultIfEmpty(0).Max());
+                case "damage":
+                    if (hasFrameDamage) return TimelineEngine.InterpolatedDamage(Timeline.Frames, t, idx);
+                    return end && p is not null ? p.DamageDealt : null;
+                case "taken":
+                    if (hasFrameDamage) return TimelineEngine.InterpolatedTaken(Timeline.Frames, t, idx);
+                    return end && p is not null ? p.DamageTaken : null;
+                case "tower":
+                    if (hasFrameBuildingDamage) return TimelineEngine.InterpolatedBuildingDamage(Timeline.Frames, t, idx);
+                    if (end && p is not null) return p.TowerDamage;
+                    var (tk, ta) = TimelineEngine.TowerTakedownsAt(Timeline.Events, s.ParticipantId, t);
+                    return tk + ta;
+                default:
+                    return TimelineEngine.InterpolatedGold(Timeline.Frames, t, idx);
             }
         }
-        else if (metric == "tower")
+
+        // Normalize bars against the END-of-game value of the same source, so bars grow honestly when scrubbing.
+        double endSeconds = Math.Max(0, Timeline.DurationSeconds);
+        bool towerByTakedowns = metric == "tower" && !hasFrameBuildingDamage && !atEnd;
+        int BarReference(MatchTimelineParticipant s)
         {
-            maxBar = Math.Max(1, realSeats.Select(s =>
+            if (towerByTakedowns)
             {
-                paired.TryGetValue(s.ParticipantId, out MatchParticipant? p);
-                return p?.TowerDamage ?? 0;
-            }).DefaultIfEmpty(0).Max());
+                var (ek, ea) = TimelineEngine.TowerTakedownsAt(Timeline.Events, s.ParticipantId, endSeconds);
+                return ek + ea;
+            }
+            return MetricValue(s, metric, endSeconds) ?? 0;
         }
+        int maxBar = metric is "damage" or "taken" or "tower"
+            ? Math.Max(1, realSeats.Select(BarReference).DefaultIfEmpty(0).Max())
+            : 1;
 
         Node RenderPlayerRow(MatchTimelineParticipant seat, bool isBlue)
         {
@@ -292,41 +343,87 @@ public sealed partial class MatchSpectatePanel : Component
             paired.TryGetValue(seat.ParticipantId, out MatchParticipant? p);
             GameRecordingPlayer? rp = null;
             recMap?.TryGetValue(seat.ParticipantId, out rp);
+            track.PositionAt(idx, seconds, out bool trackDead, out double trackRespawn);
+            bool seatDead = rp?.Dead == true || trackDead;
+            string? respawnTag = rp is { Dead: true, Respawn: > 0 }
+                ? $"复活 {(int)Math.Ceiling(rp.Respawn)}s"
+                : rp is null && trackDead && trackRespawn > 0
+                    ? $"复活 ~{(int)Math.Ceiling(trackRespawn)}s"
+                    : null;
 
             bool isSelf = !string.IsNullOrWhiteSpace(SelfPuuid) && p is not null &&
                 string.Equals(p.Puuid, SelfPuuid, StringComparison.OrdinalIgnoreCase);
 
-            int lvl = rp?.Lvl ?? TimelineEngine.InterpolatedLevel(Timeline.Frames, seconds, idx);
-            int k = rp?.K ?? p?.Kills ?? 0;
-            int d = rp?.D ?? p?.Deaths ?? 0;
-            int a = rp?.A ?? p?.Assists ?? 0;
+            int lvl = rp?.Lvl ?? TimelineEngine.StepLevel(Timeline, seconds, idx);
+
+            // K/D/A: exact CHAMPION_KILL replay up to the cursor; recording sample as fallback; final only at end.
+            string kdaText;
+            if (hasKillEvents)
+            {
+                var (k, d, a) = TimelineEngine.KdaAt(Timeline.Events, seat.ParticipantId, seconds);
+                kdaText = $"{k}/{d}/{a}";
+            }
+            else if (rp is not null)
+                kdaText = $"{rp.K}/{rp.D}/{rp.A}";
+            else if (atEnd && p is not null)
+                kdaText = $"{p.Kills}/{p.Deaths}/{p.Assists}";
+            else
+                kdaText = "—/—/—";
+
             int gold = TimelineEngine.InterpolatedGold(Timeline.Frames, seconds, idx);
+            int? cs = TimelineEngine.InterpolatedCs(Timeline.Frames, seconds, idx) ?? rp?.Cs ?? (atEnd ? p?.Cs : null);
 
             Node secondLine;
             if (metric == "items")
             {
-                IReadOnlyList<int> itemIds = rp is not null
-                    ? rp.Items.Take(6).ToList()
-                    : (p?.Items ?? []).Where(i => i.Slot is null or < 6).Select(i => i.Id).Take(6).ToList();
-                var slots = new List<Node>(6);
-                for (int si = 0; si < 6; si++)
+                // Items: real inventory replay at the cursor → local recording sample → labeled final items.
+                IReadOnlyList<int> itemIds;
+                int trinketId = 0;
+                bool finalFallback = false;
+                if (TimelineEngine.InventoryAt(Timeline.Events, seat.ParticipantId, seconds) is { } inv)
                 {
-                    int iid = si < itemIds.Count ? itemIds[si] : 0;
+                    itemIds = inv.Items;
+                    trinketId = inv.Trinket ?? 0;
+                }
+                else if (rp is not null)
+                {
+                    itemIds = rp.Items.Where(i => i > 0 && !TimelineEngine.TrinketItemIds.Contains(i)).Take(6).ToList();
+                    trinketId = rp.Items.FirstOrDefault(i => TimelineEngine.TrinketItemIds.Contains(i));
+                }
+                else
+                {
+                    var finalItems = p?.Items ?? [];
+                    itemIds = finalItems.Where(i => i.Slot is null or < 6 && !TimelineEngine.TrinketItemIds.Contains(i.Id)).Select(i => i.Id).Take(6).ToList();
+                    trinketId = finalItems.FirstOrDefault(i => i.Slot == 6 || TimelineEngine.TrinketItemIds.Contains(i.Id))?.Id ?? 0;
+                    finalFallback = !atEnd;
+                }
+
+                var slots = new List<Node>(8);
+                for (int si = 0; si < 7; si++)
+                {
+                    int iid = si < 6 ? (si < itemIds.Count ? itemIds[si] : 0) : trinketId;
                     slots.Add(iid > 0
                         ? new AssetIcon { Key = $"sp-it-{seat.ParticipantId}-{si}", Backend = Backend, Kind = "item", AssetId = iid, Size = "item" }
                         : new Div { Key = $"sp-it-{seat.ParticipantId}-{si}", Class = "lol-item-slot" });
                 }
+                if (finalFallback)
+                    slots.Add(new Div { Key = $"sp-it-{seat.ParticipantId}-final", Class = "lol-tag", Children = [new Text("终局装备")] });
                 secondLine = new Div { Class = "lol-row-tight", Children = new NodeList(slots) };
             }
             else
             {
-                int val = metric switch
+                int? val = MetricValue(seat, metric, seconds);
+                string valText;
+                if (val is null)
+                    valText = "—";
+                else if (towerByTakedowns)
                 {
-                    "damage" => hasFrameDamage ? TimelineEngine.InterpolatedDamage(Timeline.Frames, seconds, idx) : p?.DamageDealt ?? 0,
-                    "taken" => hasFrameDamage ? TimelineEngine.InterpolatedTaken(Timeline.Frames, seconds, idx) : p?.DamageTaken ?? 0,
-                    _ => p?.TowerDamage ?? 0
-                };
-                double pct = val > 0 ? Math.Max(2.0, val / (double)maxBar * 100.0) : 0;
+                    var (tk, ta) = TimelineEngine.TowerTakedownsAt(Timeline.Events, seat.ParticipantId, seconds);
+                    valText = ta > 0 ? $"塔{tk}+{ta}" : $"塔{tk}";
+                }
+                else
+                    valText = FormatUtils.CompactNumber(val.Value);
+                double pct = val is > 0 ? Math.Max(2.0, val.Value / (double)maxBar * 100.0) : 0;
                 secondLine = new Div
                 {
                     Class = "lol-row-tight",
@@ -337,7 +434,7 @@ public sealed partial class MatchSpectatePanel : Component
                             Class = "lol-grow h-2 rounded-full bg-surface overflow-hidden",
                             Children = [new Div { Style = $"width:{pct:F1}%;height:100%;background:{(isBlue ? "var(--lol-blue)" : "var(--lol-red)")};" }]
                         },
-                        new Text(FormatUtils.CompactNumber(val)) { Class = "lol-caption lol-mono w-10 text-right" }
+                        new Text(valText) { Class = "lol-caption lol-mono w-10 text-right" }
                     ]
                 };
             }
@@ -362,7 +459,7 @@ public sealed partial class MatchSpectatePanel : Component
                                 Class = "lol-row-tight min-w-0",
                                 Children =
                                 [
-                                    new AssetIcon { Backend = Backend, Kind = "champion", AssetId = seat.ChampionId, Size = "sm", Dimmed = rp?.Dead == true },
+                                    new AssetIcon { Backend = Backend, Kind = "champion", AssetId = seat.ChampionId, Size = "sm", Dimmed = seatDead },
                                     new Div { Class = "lol-tag", Children = [new Text(lvl.ToString()) { Class = "lol-mono" }] },
                                     new Text(name) { Class = isSelf ? "lol-accent text-xs lol-truncate" : "lol-h3 lol-truncate" },
                                     encCount > 0 ? new Div { Class = "lol-tag lol-tag-info", Children = [new Text($"遇{encCount}")] } : new Div()
@@ -373,10 +470,11 @@ public sealed partial class MatchSpectatePanel : Component
                                 Class = "lol-row-tight shrink-0",
                                 Children =
                                 [
-                                    rp is { Dead: true, Respawn: > 0 }
-                                        ? new Div { Class = "lol-tag lol-tag-negative", Children = [new Text($"复活 {(int)Math.Ceiling(rp.Respawn)}s") { Class = "lol-mono" }] }
+                                    respawnTag is not null
+                                        ? new Div { Class = "lol-tag lol-tag-negative", Children = [new Text(respawnTag) { Class = "lol-mono" }] }
                                         : new Div(),
-                                    new Text($"{k}/{d}/{a}") { Class = "lol-caption lol-mono" },
+                                    new Text(kdaText) { Class = "lol-caption lol-mono" },
+                                    cs is { } csVal ? new Text($"{csVal}刀") { Class = "lol-caption lol-mono" } : new Text("—刀") { Class = "lol-caption lol-mono" },
                                     new Text(FormatUtils.CompactGold(gold)) { Class = "lol-gold text-xs lol-mono" }
                                 ]
                             }
@@ -387,35 +485,31 @@ public sealed partial class MatchSpectatePanel : Component
             };
         }
 
-        int WingMetricTotal(IReadOnlyList<MatchTimelineParticipant> seats) => metric switch
+        // Wing totals: sum of honest per-seat values; "—" when any seat has no data at the cursor.
+        string WingMetricText(IReadOnlyList<MatchTimelineParticipant> seats)
         {
-            "damage" => seats.Sum(s =>
+            if (metric == "items")
+                return FormatUtils.CompactGold(seats.Sum(s => TimelineEngine.InterpolatedGold(Timeline.Frames, seconds, s.ParticipantId - 1)));
+            if (towerByTakedowns)
+                return $"{seats.Sum(s => TimelineEngine.TowerTakedownsAt(Timeline.Events, s.ParticipantId, seconds).Kills)}";
+            int total = 0;
+            foreach (MatchTimelineParticipant s in seats)
             {
-                paired.TryGetValue(s.ParticipantId, out MatchParticipant? p);
-                return hasFrameDamage ? TimelineEngine.InterpolatedDamage(Timeline.Frames, seconds, s.ParticipantId - 1) : p?.DamageDealt ?? 0;
-            }),
-            "taken" => seats.Sum(s =>
-            {
-                paired.TryGetValue(s.ParticipantId, out MatchParticipant? p);
-                return hasFrameDamage ? TimelineEngine.InterpolatedTaken(Timeline.Frames, seconds, s.ParticipantId - 1) : p?.DamageTaken ?? 0;
-            }),
-            "tower" => seats.Sum(s =>
-            {
-                paired.TryGetValue(s.ParticipantId, out MatchParticipant? p);
-                return p?.TowerDamage ?? 0;
-            }),
-            _ => seats.Sum(s => TimelineEngine.InterpolatedGold(Timeline.Frames, seconds, s.ParticipantId - 1))
-        };
+                if (MetricValue(s, metric, seconds) is not { } v) return "—";
+                total += v;
+            }
+            return FormatUtils.CompactNumber(total);
+        }
 
         string wingLabel = metric switch
         {
             "damage" => "总输出",
             "taken" => "总承伤",
-            "tower" => "总塔伤",
+            "tower" => towerByTakedowns ? "推塔" : "总塔伤",
             _ => "总经济"
         };
-        int blueWingTotal = WingMetricTotal(blueSeats);
-        int redWingTotal = WingMetricTotal(redSeats);
+        string blueWingText = WingMetricText(blueSeats);
+        string redWingText = WingMetricText(redSeats);
 
         var stage = new Div
         {
@@ -433,7 +527,7 @@ public sealed partial class MatchSpectatePanel : Component
                             Children =
                             [
                                 new Text("蓝方") { Class = "lol-blue text-xs font-bold" },
-                                new Text($"{wingLabel} {(metric == "items" ? FormatUtils.CompactGold(blueWingTotal) : FormatUtils.CompactNumber(blueWingTotal))}") { Class = "lol-caption lol-mono" }
+                                new Text($"{wingLabel} {blueWingText}") { Class = "lol-caption lol-mono" }
                             ]
                         },
                         ..blueSeats.Select(s => RenderPlayerRow(s, true))
@@ -471,7 +565,7 @@ public sealed partial class MatchSpectatePanel : Component
                             Class = "lol-row-between px-1",
                             Children =
                             [
-                                new Text($"{wingLabel} {(metric == "items" ? FormatUtils.CompactGold(redWingTotal) : FormatUtils.CompactNumber(redWingTotal))}") { Class = "lol-caption lol-mono" },
+                                new Text($"{wingLabel} {redWingText}") { Class = "lol-caption lol-mono" },
                                 new Text("红方") { Class = "lol-red text-xs font-bold" }
                             ]
                         },

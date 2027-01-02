@@ -27,7 +27,16 @@
                 m.QueueName.Contains(quickText, StringComparison.OrdinalIgnoreCase) ||
                 m.Participants.Any(p => p.DisplayRiotId.Contains(quickText, StringComparison.OrdinalIgnoreCase)));
         }
-        var displayMatches = seq.ToList();
+        var preAdvancedMatches = seq.ToList();
+        MatchFilterQuery advancedQuery = _advancedQuery.Value;
+        var displayMatches = MatchFilterEngine.Apply(preAdvancedMatches, advancedQuery).ToList();
+        var filterPresets = State.Config.MatchFilterPresets ?? [];
+        var championOptions = rawMatches
+            .Where(m => m.ChampionId > 0 && !string.IsNullOrWhiteSpace(m.ChampionName))
+            .GroupBy(m => m.ChampionId)
+            .Select(g => new SelectOption(g.Key.ToString(CultureInfo.InvariantCulture), g.First().ChampionName))
+            .OrderBy(o => o.Label, StringComparer.Ordinal)
+            .ToList();
 
         SummonerSearchResult? sr = _searchResult.Value;
         var candNameCounts = sr?.Candidates
@@ -68,7 +77,7 @@
                                           Options="@_viewOptions"
                                           Value="@viewMode"
                                           ValueChanged="@(v => State.UpdatePreferences(p => p with { MatchViewMode = v }))" />
-                        <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" Disabled="@_loading.Value" OnClick="@(_ => LoadHistory(_subject.Value, 1))">
+                        <Button Variant="ButtonVariant.Secondary" Size="ControlSize.Small" Disabled="@_loading.Value" OnClick="@(_ => LoadHistory(_subject.Value, 1, forceRefresh: true))">
                             <text>@(_loading.Value ? "加载中…" : "刷新")</text>
                         </Button>
                     </div>
@@ -80,11 +89,10 @@
                                      ValueChanged="@OnSearchInputChanged"
                                      OnSubmit="@(_ => RunSearch())"
                                      Placeholder="输入 名字#编号 跨区查询，或直接输入昵称（按 Enter 提交）"
-                                     Size="ControlSize.Small"
-                                     Disabled="@_searchPending.Value" />
+                                     Size="ControlSize.Small" />
                     </div>
-                    <Button Variant="ButtonVariant.Primary" Size="ControlSize.Small" Disabled="@_searchPending.Value" OnClick="@(_ => RunSearch())">
-                        <text>@(_searchPending.Value ? "查询中…" : "查询")</text>
+                    <Button Variant="ButtonVariant.Primary" Size="ControlSize.Small" OnClick="@(_ => RunSearch())">
+                        <text>@(_searchPending.Value ? "重新查询" : "查询")</text>
                     </Button>
                     <Button Variant="ButtonVariant.Ghost" Size="ControlSize.Small" OnClick="@(_ => ResetToSelf())">
                         <text>回到自己</text>
@@ -93,7 +101,7 @@
 
                 @if (_searchPending.Value)
                 {
-                    <text class="lol-caption lol-accent">正在检索国服大区与召唤师信息，请稍候…</text>
+                    <text class="lol-caption lol-accent">正在并发检索国服大区与召唤师信息（支持随时改词重新查询）…</text>
                 }
 
                 @if (!string.IsNullOrEmpty(_searchError.Value))
@@ -147,10 +155,11 @@
                                     string puuidSuffix = string.IsNullOrWhiteSpace(cand.Puuid)
                                         ? "—"
                                         : cand.Puuid.Length > 6 ? cand.Puuid[^6..] : cand.Puuid;
-                                    string cQuery = isDup && State.CurrentMode.Value == DataMode.Live && !string.IsNullOrWhiteSpace(cand.Puuid)
+                                    string cQuery = State.CurrentMode.Value == DataMode.Live && !string.IsNullOrWhiteSpace(cand.Puuid)
                                         ? cand.Puuid
                                         : cand.RiotId;
-                                    <div @key="@($"{cand.Puuid}-{cand.SgpServerId}")" class="lol-pill cursor-pointer" @onclick="@(() => LoadHistory(cQuery, 1))">
+                                    string cDisplay = cand.RiotId;
+                                    <div @key="@($"{cand.Puuid}-{cand.SgpServerId}")" class="lol-pill cursor-pointer" @onclick="@(() => SelectPlayer(cQuery, cDisplay))">
                                         <text class="lol-h3">@cand.RiotId</text>
                                         @if (!string.IsNullOrEmpty(cand.SgpServerId))
                                         {
@@ -175,8 +184,11 @@
                         <text class="lol-caption">本地档案命中：</text>
                         @foreach (var hit in _localHits.Value)
                         {
-                            string hq = hit.RiotId;
-                            <div @key="hit.Puuid" class="lol-pill lol-pill-accent cursor-pointer" @onclick="@(() => LoadHistory(hq, 1))">
+                            string hq = State.CurrentMode.Value == DataMode.Live && !string.IsNullOrWhiteSpace(hit.Puuid)
+                                ? hit.Puuid
+                                : hit.RiotId;
+                            string hDisplay = hit.RiotId;
+                            <div @key="hit.Puuid" class="lol-pill lol-pill-accent cursor-pointer" @onclick="@(() => SelectPlayer(hq, hDisplay))">
                                 <text>@hit.RiotId (@(hit.IsFriend ? "好友" : $"遇 {hit.EncounterGames} 局"))</text>
                             </div>
                         }
@@ -195,6 +207,12 @@
                         <div class="lol-pill"><text>@FormatUtils.RegionLabel(pageData.SubjectPlatformId)</text></div>
                         <div class="lol-pill"><text>单双：@FormatUtils.RankLabel(pageData.SoloRank)</text></div>
                         <div class="lol-pill"><text>灵活：@FormatUtils.RankLabel(pageData.FlexRank)</text></div>
+                        @if (!string.IsNullOrEmpty(_lastSourceLabel.Value) && _lastElapsedMs.Value is { } elapsedMs)
+                        {
+                            <div class="@(_lastSourceLabel.Value == "本地缓存" ? "lol-tag lol-tag-positive" : "lol-tag")">
+                                <text class="lol-mono">@_lastSourceLabel.Value · @elapsedMs ms</text>
+                            </div>
+                        }
                     </div>
 
                     <!-- Row 2: Filters -->
@@ -215,6 +233,13 @@
                                Class="w-48" />
                     </div>
 
+                    <MatchFilterBar Query="@advancedQuery"
+                                    Presets="@filterPresets"
+                                    ChampionOptions="@championOptions"
+                                    OnQueryChanged="@OnAdvancedQueryChanged"
+                                    OnSavePreset="@SaveFilterPreset"
+                                    OnDeletePreset="@DeleteFilterPreset" />
+
                     @if (showRankNote)
                     {
                         <text class="lol-caption lol-amber">跨区段位说明：受大区接口隔离限制，非本机大区的排位段位可能无法获取（暂记为 —），不影响对局明细展示。</text>
@@ -223,13 +248,13 @@
                     <MatchKpiStrip Matches="@rawMatches" WindowNote="@($"第 {_currentPage.Value} 页窗口")" />
                 </div>
 
-                @if (!string.IsNullOrWhiteSpace(pageData.SubjectPuuid))
+                @if (!_loading.Value && pageData.Matches.Count > 0 && !string.IsNullOrWhiteSpace(pageData.SubjectPuuid))
                 {
                     <RecentCoplayersPanel @key="@($"rcp-{pageData.SubjectPuuid}")"
                                           Backend="@State.Backend"
                                           Puuid="@pageData.SubjectPuuid"
                                           InitiallyExpanded="false"
-                                          OnSearchPlayer="@(rid => { _searchInput.Value = rid; LoadHistory(rid, 1); })" />
+                                          OnSearchPlayer="@(rid => SelectPlayer(rid, rid))" />
                 }
             }
 
@@ -385,11 +410,14 @@
     private readonly State<string> _resultFilter = new("all");
     private readonly State<string> _queueFilter = new("all");
     private readonly State<string> _pageFilter = new("");
+    private readonly State<MatchFilterQuery> _advancedQuery = new(new MatchFilterQuery());
     private readonly State<MatchSummary?> _selectedMatch = new((MatchSummary?)null);
     private readonly State<bool> _loading = new(false);
     private readonly State<bool> _searchPending = new(false);
     private readonly State<string> _searchError = new("");
     private readonly State<string> _exportNote = new("");
+    private readonly State<long?> _lastElapsedMs = new((long?)null);
+    private readonly State<string> _lastSourceLabel = new("");
     private readonly State<int> _rev = new(0);
     private int _loadedRev = -1;
     private bool _hasLoaded;
@@ -399,6 +427,10 @@
     private IReadOnlyList<EncounterRecord> _cachedEncounters = [];
     private IReadOnlyList<FriendRecord> _cachedFriends = [];
     private string? _scheduledPendingQuery;
+    private CancellationTokenSource? _historyCts;
+    private CancellationTokenSource? _searchCts;
+    private int _historySeq;
+    private int _searchSeq;
 
     private static readonly List<SegmentedOption> _viewOptions = [new("detail", "展开视图"), new("index", "双栏索引")];
     private static readonly List<SegmentedOption> _resultOptions =
@@ -514,13 +546,62 @@
         LoadHistory(_subject.Peek(), 1);
     }
 
+    private void OnAdvancedQueryChanged(MatchFilterQuery next)
+    {
+        _advancedQuery.Value = next;
+        _rev.Value++;
+    }
+
+    private void SaveFilterPreset(string name, MatchFilterQuery query)
+    {
+        string trimmed = name.Trim();
+        if (string.IsNullOrEmpty(trimmed)) return;
+        AppConfig cfg = State.Config;
+        var list = (cfg.MatchFilterPresets ?? []).ToList();
+        string id = $"preset-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}-{list.Count + 1}";
+        list.Add(new MatchFilterPreset(id, trimmed, query));
+        cfg.MatchFilterPresets = list;
+        State.SaveConfig(cfg);
+        AppHost.Toast("已保存筛选预设", trimmed, ToastTone.Success);
+        _rev.Value++;
+    }
+
+    private void DeleteFilterPreset(string presetId)
+    {
+        if (string.IsNullOrWhiteSpace(presetId)) return;
+        AppConfig cfg = State.Config;
+        var list = (cfg.MatchFilterPresets ?? []).Where(p => p.Id != presetId).ToList();
+        cfg.MatchFilterPresets = list;
+        State.SaveConfig(cfg);
+        AppHost.Toast("已删除筛选预设", null, ToastTone.Default);
+        _rev.Value++;
+    }
+
     private void ResetToSelf()
     {
+        CancelInFlightSearch();
         _searchInput.Value = "";
         _searchResult.Value = null;
         _searchError.Value = "";
         _localHits.Value = [];
         LoadHistory(null, 1);
+    }
+
+    private void SelectPlayer(string target, string? displayInput = null)
+    {
+        CancelInFlightSearch();
+        if (!string.IsNullOrWhiteSpace(displayInput))
+            _searchInput.Value = displayInput;
+        LoadHistory(target, 1);
+    }
+
+    private void CancelInFlightSearch()
+    {
+        _searchSeq++;
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+        _searchCts = null;
+        _searchPending.Value = false;
     }
 
     private void OpenFullDetail(MatchSummary m)
@@ -529,8 +610,14 @@
         State.UpdatePreferences(p => p with { MatchViewMode = "index" });
     }
 
-    private void LoadHistory(string? subject, int page)
+    private void LoadHistory(string? subject, int page, bool forceRefresh = false)
     {
+        _historyCts?.Cancel();
+        _historyCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _historyCts = cts;
+        int seq = ++_historySeq;
+
         int targetPage = Math.Max(1, page);
         _subject.Value = subject;
         _currentPage.Value = targetPage;
@@ -545,12 +632,21 @@
             IncludeUnfinished: includeUnfinished);
 
         ILolBackend backend = State.Backend;
+        CancellationToken ct = cts.Token;
         _ = Task.Run(async () =>
         {
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
             MatchHistoryPage? data = null;
+            bool canceled = false;
             try
             {
-                data = await backend.GetMatchHistoryFilteredAsync(subject, targetPage, 10, opts).ConfigureAwait(false);
+                if (forceRefresh && backend is LiveBackendService live)
+                    live.InvalidateSearchAndHistoryCache(subject);
+                data = await backend.GetMatchHistoryFilteredAsync(subject, targetPage, 10, opts, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                canceled = true;
             }
             catch (Exception ex)
             {
@@ -559,12 +655,22 @@
             }
             finally
             {
+                long elapsedMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 UiDispatcher.Post(() =>
                 {
+                    if (seq != _historySeq || canceled) return;
                     if (data is not null)
                     {
                         _page.Value = data;
                         _selectedMatch.Value = data.Matches.FirstOrDefault();
+                        _lastElapsedMs.Value = elapsedMs;
+                        _lastSourceLabel.Value = data.Source switch
+                        {
+                            "fixture" => "模拟数据",
+                            "sgp" => elapsedMs <= 5 ? "本地缓存" : "SGP 并发",
+                            "unavailable" => "未连接",
+                            _ => elapsedMs <= 5 ? "本地缓存" : "LCU"
+                        };
                     }
                     _hasLoaded = true;
                     _loading.Value = false;
@@ -582,30 +688,36 @@
             ResetToSelf();
             return;
         }
+
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _searchCts = cts;
+        int seq = ++_searchSeq;
+
         _searchPending.Value = true;
         _searchError.Value = "";
+        EnsureArchiveLoaded();
         UpdateLocalHits(q);
 
         ILolBackend backend = State.Backend;
+        bool isLive = State.CurrentMode.Peek() == DataMode.Live;
+        CancellationToken ct = cts.Token;
         _ = Task.Run(async () =>
         {
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
             SummonerSearchResult? sr = null;
             string? err = null;
-            IReadOnlyList<LocalPlayerHit> local = [];
+            bool canceled = false;
             try
             {
-                sr = await backend.SearchSummonerAsync(q).ConfigureAwait(false);
-                if (!_archiveLoaded)
-                {
-                    var enc = await backend.GetEncountersAsync(limitGames: 40).ConfigureAwait(false);
-                    var friends = await backend.GetFriendsAsync().ConfigureAwait(false);
-                    _cachedEncounters = enc;
-                    _cachedFriends = friends.Friends;
-                    _archiveLoaded = true;
-                }
-                local = LocalPlayerSearch.Search(q, _cachedEncounters, _cachedFriends, limit: 6);
+                sr = await backend.SearchSummonerAsync(q, ct).ConfigureAwait(false);
                 if (sr.Candidates.Count == 0 && !sr.RequiresTag && !sr.HasTag)
                     err = $"未能找到召唤师「{q}」，请检查拼写或补充 #编号 重试。";
+            }
+            catch (OperationCanceledException)
+            {
+                canceled = true;
             }
             catch (Exception ex)
             {
@@ -613,16 +725,28 @@
             }
             finally
             {
+                long elapsedMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 UiDispatcher.Post(() =>
                 {
+                    if (seq != _searchSeq || canceled) return;
                     _searchPending.Value = false;
                     _searchResult.Value = sr;
                     _searchError.Value = err ?? "";
-                    if (local.Count > 0) _localHits.Value = local;
                     if (sr is not null && sr.Candidates.Count == 1)
-                        LoadHistory(sr.Candidates[0].RiotId, 1);
+                    {
+                        SummonerSearchCandidate hit = sr.Candidates[0];
+                        string targetQuery = isLive && !string.IsNullOrWhiteSpace(hit.Puuid) ? hit.Puuid : hit.RiotId;
+                        LoadHistory(targetQuery, 1);
+                    }
                     else if (sr is not null && sr.Candidates.Count == 0 && sr.HasTag)
+                    {
                         LoadHistory(q, 1);
+                    }
+                    else if (elapsedMs >= 0 && sr is not null)
+                    {
+                        _lastElapsedMs.Value = elapsedMs;
+                        _lastSourceLabel.Value = elapsedMs <= 5 ? "本地缓存" : "SGP 并发";
+                    }
                     _rev.Value++;
                 });
             }

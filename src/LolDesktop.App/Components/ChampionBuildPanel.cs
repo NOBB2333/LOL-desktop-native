@@ -24,6 +24,7 @@ public sealed partial class ChampionBuildPanel : Component
     public bool IsDark { get; set; }
     public IReadOnlyDictionary<int, string>? ChampNames { get; set; }
     public string InitialSection { get; set; } = "all"; // all | build | matchups
+    public bool FlashOnD { get; set; } = true;
 
     protected override bool PropsEqual(Component other) => other is ChampionBuildPanel o
         && ReferenceEquals(Backend, o.Backend)
@@ -33,7 +34,8 @@ public sealed partial class ChampionBuildPanel : Component
         && string.Equals(Position, o.Position, StringComparison.OrdinalIgnoreCase)
         && IsDark == o.IsDark
         && ReferenceEquals(ChampNames, o.ChampNames)
-        && string.Equals(InitialSection, o.InitialSection, StringComparison.OrdinalIgnoreCase);
+        && string.Equals(InitialSection, o.InitialSection, StringComparison.OrdinalIgnoreCase)
+        && FlashOnD == o.FlashOnD;
 
     protected override void AdoptProps(Component other)
     {
@@ -51,6 +53,7 @@ public sealed partial class ChampionBuildPanel : Component
         IsDark = o.IsDark;
         ChampNames = o.ChampNames;
         InitialSection = o.InitialSection;
+        FlashOnD = o.FlashOnD;
 
         if (scopeChanged)
         {
@@ -96,6 +99,8 @@ public sealed partial class ChampionBuildPanel : Component
     private readonly State<IReadOnlyDictionary<int, ChampionMatchupDetail>> _twoSidedOverrides =
         new(new Dictionary<int, ChampionMatchupDetail>());
     private readonly State<int?> _verifyingOpponentId = new((int?)null);
+    private readonly State<int?> _applyingRuneIdx = new((int?)null);
+    private readonly State<int?> _applyingSpellIdx = new((int?)null);
 
     private CancellationTokenSource? _loadCts;
     private string _loadedKey = "";
@@ -253,6 +258,66 @@ public sealed partial class ChampionBuildPanel : Component
                     }
                 });
             }
+        });
+    }
+
+    private void ApplyRunePage(int idx, BuildRuneSet runes)
+    {
+        if (!_mounted || Backend is null || _applyingRuneIdx.Peek() is not null) return;
+        _applyingRuneIdx.Value = idx;
+        ILolBackend backend = Backend;
+        string champName = string.IsNullOrWhiteSpace(ChampionName) ? $"#{ChampionId}" : ChampionName;
+        _ = Task.Run(async () =>
+        {
+            ClientActionResult res;
+            try
+            {
+                res = await backend.ApplyRunePageAsync(runes, champName).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                res = new ClientActionResult(false, $"写入符文页失败：{ex.Message}");
+            }
+            UiDispatcher.Post(() =>
+            {
+                if (!_mounted) return;
+                _applyingRuneIdx.Value = null;
+                AppHost.Toast(
+                    res.Ok ? "已写入符文页" : "写入符文页失败",
+                    res.Message,
+                    res.Ok ? ToastTone.Success : ToastTone.Warning);
+            });
+        });
+    }
+
+    private void ApplySpells(int idx, BuildSpellCombo combo)
+    {
+        if (!_mounted || Backend is null || _applyingSpellIdx.Peek() is not null || combo.SpellIds.Count < 2) return;
+        _applyingSpellIdx.Value = idx;
+        ILolBackend backend = Backend;
+        int s1 = combo.SpellIds[0];
+        int s2 = combo.SpellIds[1];
+        bool flashOnD = FlashOnD;
+        _ = Task.Run(async () =>
+        {
+            ClientActionResult res;
+            try
+            {
+                res = await backend.ApplySummonerSpellsAsync(s1, s2, flashOnD).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                res = new ClientActionResult(false, $"应用召唤师技能失败：{ex.Message}");
+            }
+            UiDispatcher.Post(() =>
+            {
+                if (!_mounted) return;
+                _applyingSpellIdx.Value = null;
+                AppHost.Toast(
+                    res.Ok ? "已应用召唤师技能" : "应用召唤师技能失败",
+                    res.Message,
+                    res.Ok ? ToastTone.Success : ToastTone.Warning);
+            });
         });
     }
 
@@ -426,15 +491,6 @@ public sealed partial class ChampionBuildPanel : Component
         _ => $"#{shardId}"
     };
 
-    private static string SkillPipClass(string slot) => (slot ?? "").Trim().ToUpperInvariant() switch
-    {
-        "Q" => "lol-skill-pip lol-skill-q",
-        "W" => "lol-skill-pip lol-skill-w",
-        "E" => "lol-skill-pip lol-skill-e",
-        "R" => "lol-skill-pip lol-skill-r",
-        _ => "lol-skill-pip"
-    };
-
     private Node BuildHeader(ChampionBuildGuide? guide, string mode, bool loading)
     {
         var badges = new List<Node>
@@ -544,7 +600,7 @@ public sealed partial class ChampionBuildPanel : Component
             children.Add(new Div { Class = "lol-row-wrap", Children = new NodeList(stats) });
         }
 
-        children.Add(new Text("仅提供只读参考，不写入客户端符文页或挂载游戏浮窗。") { Class = "lol-caption" });
+        children.Add(new Text("默认只读参考，仅在你点击按钮时才显式写入客户端符文页或召唤师技能。") { Class = "lol-caption" });
 
         return new Div
         {
@@ -557,9 +613,12 @@ public sealed partial class ChampionBuildPanel : Component
     {
         var rows = new List<Node>();
         var list = guide.Runes.Take(2).ToList();
+        int? applyingRune = _applyingRuneIdx.Value;
         for (int i = 0; i < list.Count; i++)
         {
+            int runeIdx = i;
             BuildRuneSet rs = list[i];
+            bool isApplying = applyingRune == runeIdx;
             var primaryNodes = new List<Node>();
             if (rs.PrimaryStyleId > 0)
             {
@@ -652,10 +711,23 @@ public sealed partial class ChampionBuildPanel : Component
                     new Div
                     {
                         Class = "lol-col-tight items-end shrink-0",
+                        Style = "gap:4px;",
                         Children =
                         [
                             new Text($"胜率 {rs.WinRate * 100:F1}%") { Class = rs.WinRate >= 0.5 ? "lol-caption lol-mono lol-win" : "lol-caption lol-mono lol-red" },
-                            new Text($"选取 {rs.PickRate * 100:F1}% · {rs.Games:N0} 场") { Class = "lol-caption lol-mono" }
+                            new Text($"选取 {rs.PickRate * 100:F1}% · {rs.Games:N0} 场") { Class = "lol-caption lol-mono" },
+                            new AwA.Arc.Button
+                            {
+                                Variant = ButtonVariant.Primary,
+                                Size = ControlSize.Small,
+                                Disabled = applyingRune is not null,
+                                OnClick = ev =>
+                                {
+                                    ev.StopPropagation();
+                                    ApplyRunePage(runeIdx, rs);
+                                },
+                                Children = [new Text(isApplying ? "写入中…" : "一键写入符文页")]
+                            }
                         ]
                     }
                 ]
@@ -673,8 +745,8 @@ public sealed partial class ChampionBuildPanel : Component
                     Class = "lol-row-between",
                     Children =
                     [
-                        new Text("符文方案（只读参考）") { Class = "lol-h3" },
-                        new Div { Class = "lol-tag", Children = [new Text("只读")] }
+                        new Text("符文方案（默认只读，可手动写入）") { Class = "lol-h3" },
+                        new Div { Class = "lol-tag", Children = [new Text("手动写入")] }
                     ]
                 },
                 new Div { Class = "lol-col gap-1.5", Children = new NodeList(rows) }
@@ -866,45 +938,22 @@ public sealed partial class ChampionBuildPanel : Component
         if (guide.SkillOrders.Count > 0)
         {
             BuildSkillOrder sk = guide.SkillOrders[0];
-            string priorityText = sk.MaxPriority.Count >= 2
-                ? $"主{sk.MaxPriority[0]}副{sk.MaxPriority[1]}"
-                : string.Join(" > ", sk.MaxPriority);
-
-            var seqNodes = new List<Node>();
-            for (int lv = 0; lv < Math.Min(15, sk.Sequence.Count); lv++)
-            {
-                string slot = sk.Sequence[lv];
-                seqNodes.Add(new Div
-                {
-                    Key = $"sk-lv-{lv}",
-                    Class = SkillPipClass(slot),
-                    Children =
-                    [
-                        new Text($"{lv + 1}") { Class = "lol-skill-lv lol-mono" },
-                        new Text(slot) { Class = "lol-skill-key" }
-                    ]
-                });
-            }
 
             duo.Add(new Div
             {
                 Key = "cbp-skills",
-                Class = "lol-build-section lol-grow",
+                Class = "lol-build-section lol-build-skill-block",
                 Children =
                 [
-                    new Div
+                    new Text("技能加点") { Class = "lol-h3" },
+                    new SkillOrderMatrix
                     {
-                        Class = "lol-row-between flex-wrap",
-                        Children =
-                        [
-                            new Text("技能加点") { Class = "lol-h3" },
-                            !string.IsNullOrWhiteSpace(priorityText)
-                                ? new Div { Class = "lol-tag lol-tag-accent", Children = [new Text(priorityText)] }
-                                : new Div()
-                        ]
-                    },
-                    new Div { Class = "lol-skill-seq", Children = new NodeList(seqNodes) },
-                    new Text($"胜率 {sk.WinRate * 100:F1}% · 选取 {sk.PickRate * 100:F1}% · {sk.Games:N0} 场") { Class = "lol-caption lol-mono" }
+                        Key = "cbp-skill-matrix",
+                        Sequence = sk.Sequence,
+                        MaxPriority = sk.MaxPriority,
+                        MetaText = string.Create(CultureInfo.InvariantCulture,
+                            $"胜 {sk.WinRate * 100:F1}% · 选 {sk.PickRate * 100:F1}% · {sk.Games:N0} 场")
+                    }
                 ]
             });
         }
@@ -912,9 +961,12 @@ public sealed partial class ChampionBuildPanel : Component
         if (guide.Spells.Count > 0)
         {
             var spellRows = new List<Node>();
+            int? applyingSpell = _applyingSpellIdx.Value;
             for (int i = 0; i < Math.Min(3, guide.Spells.Count); i++)
             {
+                int spellIdx = i;
                 BuildSpellCombo sp = guide.Spells[i];
+                bool isApplyingSpell = applyingSpell == spellIdx;
                 var icons = sp.SpellIds.Take(2).Select((sid, idx) => (Node)new AssetIcon
                 {
                     Key = $"sp-c-{i}-{idx}-{sid}",
@@ -931,8 +983,30 @@ public sealed partial class ChampionBuildPanel : Component
                     Class = "lol-row-between gap-2",
                     Children =
                     [
-                        new Div { Class = "lol-row-tight", Style = "gap:4px;", Children = new NodeList(icons) },
-                        new Text($"胜 {sp.WinRate * 100:F1}% · 选 {sp.PickRate * 100:F1}%") { Class = "lol-caption lol-mono" }
+                        new Div
+                        {
+                            Class = "lol-row-tight",
+                            Style = "gap:6px;",
+                            Children =
+                            [
+                                new Div { Class = "lol-row-tight", Style = "gap:4px;", Children = new NodeList(icons) },
+                                new Text($"胜 {sp.WinRate * 100:F1}% · 选 {sp.PickRate * 100:F1}%") { Class = "lol-caption lol-mono" }
+                            ]
+                        },
+                        sp.SpellIds.Count >= 2
+                            ? new AwA.Arc.Button
+                            {
+                                Variant = ButtonVariant.Secondary,
+                                Size = ControlSize.Small,
+                                Disabled = applyingSpell is not null,
+                                OnClick = ev =>
+                                {
+                                    ev.StopPropagation();
+                                    ApplySpells(spellIdx, sp);
+                                },
+                                Children = [new Text(isApplyingSpell ? "应用中…" : "应用技能")]
+                            }
+                            : new Div()
                     ]
                 });
             }
@@ -940,10 +1014,18 @@ public sealed partial class ChampionBuildPanel : Component
             duo.Add(new Div
             {
                 Key = "cbp-spells",
-                Class = "lol-build-section shrink-0",
+                Class = "lol-build-section lol-build-spell-block",
                 Children =
                 [
-                    new Text("召唤师技能") { Class = "lol-h3" },
+                    new Div
+                    {
+                        Class = "lol-row-between gap-2",
+                        Children =
+                        [
+                            new Text("召唤师技能") { Class = "lol-h3" },
+                            new Div { Class = "lol-tag", Children = [new Text(FlashOnD ? "闪现 D 键" : "闪现 F 键")] }
+                        ]
+                    },
                     new Div { Class = "lol-col gap-1.5", Children = new NodeList(spellRows) }
                 ]
             });

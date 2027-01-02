@@ -78,12 +78,17 @@ function Resolve-LldLinkExecutable {
     }
 
     $searchRoots = New-Object System.Collections.Generic.List[string]
-    $miseCmd = Get-Command 'mise' -ErrorAction SilentlyContinue | Select-Object -First 1
+    # Note: `mise activate pwsh` wraps `mise` as a PowerShell Function whose `.Source` is empty;
+    # prefer the real Application executable (e.g. mise.exe) before falling back to invoking the CommandInfo.
+    $miseCmd = Get-Command 'mise' -All -CommandType Application -ErrorAction SilentlyContinue |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_.Source) -and (Test-Path $_.Source -PathType Leaf) } |
+        Select-Object -First 1
     if ($miseCmd) {
+        $miseExe = $miseCmd.Source
         $prevEap = $ErrorActionPreference
         try {
             $ErrorActionPreference = 'Continue'
-            $miseWhichLines = @(& $miseCmd.Source which lld-link 2>$null)
+            $miseWhichLines = @(& $miseExe which lld-link 2>$null)
             if ($LASTEXITCODE -eq 0 -and $miseWhichLines.Count -gt 0) {
                 $miseWhich = ([string]$miseWhichLines[0]).Trim()
                 if ((Test-Path $miseWhich -PathType Leaf) -and [IO.Path]::GetExtension($miseWhich) -ieq '.exe' -and $miseWhich -notmatch '[\\/]shims[\\/]') {
@@ -104,7 +109,7 @@ function Resolve-LldLinkExecutable {
                 }
             }
             foreach ($spec in @('conda:lld', 'lld')) {
-                $miseWhereLines = @(& $miseCmd.Source where $spec 2>$null)
+                $miseWhereLines = @(& $miseExe where $spec 2>$null)
                 if ($LASTEXITCODE -eq 0 -and $miseWhereLines.Count -gt 0) {
                     $whereDir = ([string]$miseWhereLines[0]).Trim()
                     if (-not [string]::IsNullOrWhiteSpace($whereDir)) {
@@ -221,7 +226,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
             $detectedVersion = ''
         }
     }
-    $Version = if ([string]::IsNullOrWhiteSpace($detectedVersion)) { '4.0.0' } else { $detectedVersion }
+    $Version = if ([string]::IsNullOrWhiteSpace($detectedVersion)) { '4.1.0' } else { $detectedVersion }
 }
 
 $Version = $Version.Trim().TrimStart('v')

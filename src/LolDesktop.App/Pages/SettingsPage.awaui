@@ -16,6 +16,7 @@
         string? copiedPathKey = _copiedPathKey.Value;
         int enabledTagCount = _tagMeta.Count(m => m.Get(cfg.PlayerTags));
         string activeTitle = _navTabs.FirstOrDefault(n => n.Id == tab)?.Title ?? _navTabs[^1].Title;
+        ScheduleAiDraftSync();
     }
 
     <div class="lol-set-nav">
@@ -226,6 +227,90 @@
                         </div>
                     </div>
                 }
+                else if (tab == "ai-privacy")
+                {
+                    <div class="lol-set-section">
+                        <div class="lol-row-between flex-wrap gap-2">
+                            <div class="lol-col-tight">
+                                <text class="lol-h1">AI 深度复盘教练（BYOK 本地直连）</text>
+                                <text class="lol-caption">配置自有模型 API Key 后，可在任意对局明细的「AI 教练」页签流式生成深度复盘报告。</text>
+                            </div>
+                            <div class="lol-tag lol-tag-accent"><text>直连不中转</text></div>
+                        </div>
+
+                        <Switch Label="启用 AI 复盘"
+                                Checked="@_aiEnabled.Value"
+                                CheckedChanged="@(v => _aiEnabled.Value = v)" />
+
+                        <div class="lol-col gap-1.5">
+                            <text class="lol-caption">模型服务商（切换时自动填充默认地址与推荐模型）</text>
+                            <SegmentedControl Size="ControlSize.Small"
+                                              Options="@_aiProviderOptions"
+                                              Value="@_aiProvider.Value"
+                                              ValueChanged="@OnAiProviderChanged" />
+                        </div>
+
+                        <div class="lol-col gap-2">
+                            <div class="lol-row-between gap-4">
+                                <text class="lol-caption lol-nowrap shrink-0 w-20">Base URL</text>
+                                <Input Value="@_aiBaseUrl.Value"
+                                       ValueChanged="@(v => _aiBaseUrl.Value = v)"
+                                       Placeholder="https://api.deepseek.com"
+                                       Size="ControlSize.Small"
+                                       Class="lol-grow" />
+                            </div>
+                            <div class="lol-row-between gap-4">
+                                <text class="lol-caption lol-nowrap shrink-0 w-20">Model</text>
+                                <Input Value="@_aiModel.Value"
+                                       ValueChanged="@(v => _aiModel.Value = v)"
+                                       Placeholder="deepseek-chat"
+                                       Size="ControlSize.Small"
+                                       Class="lol-grow" />
+                            </div>
+                            <div class="lol-row-between gap-4">
+                                <text class="lol-caption lol-nowrap shrink-0 w-20">API Key</text>
+                                <PasswordField Value="@_aiApiKey.Value"
+                                               ValueChanged="@(v => _aiApiKey.Value = v)"
+                                               Placeholder="@(_aiProvider.Value == "ollama" ? "本地 Ollama 可留空" : "sk-...（仅保存于本机）")"
+                                               Size="ControlSize.Small"
+                                               Class="lol-grow" />
+                            </div>
+                        </div>
+
+                        <div class="lol-panel-muted py-2 px-3">
+                            <div class="lol-row-between flex-wrap gap-2">
+                                <div class="lol-row-tight min-w-0">
+                                    <Icon Document="@ArcIcons.Shield" Size="13px" Class="lol-accent shrink-0" />
+                                    <text class="lol-caption">密钥仅保存于本机 SQLite，直连服务商不经任何中转。</text>
+                                </div>
+                                <Button Variant="ButtonVariant.Primary" Size="ControlSize.Small" OnClick="@(_ => SaveAiCoachSettings())">
+                                    <Icon Document="@ArcIcons.Check" Size="13px" />
+                                    <text>保存配置</text>
+                                </Button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="lol-set-section">
+                        <div class="lol-row-between flex-wrap gap-2">
+                            <div class="lol-col-tight">
+                                <text class="lol-h1">主播 / 录屏隐私打码模式</text>
+                                <text class="lol-caption">在直播或录制屏幕时自动隐藏对局玩家召唤师名，保护队友与本人隐私。</text>
+                            </div>
+                            <Icon Document="@ArcIcons.EyeOff" Size="16px" Class="lol-accent shrink-0" />
+                        </div>
+
+                        <Switch Label="开启隐私打码"
+                                Checked="@cfg.Privacy.StreamerMode"
+                                CheckedChanged="@(v => Save(c => c.Privacy.StreamerMode = v))" />
+                        <Switch Label="自动检测 OBS/直播姬等推流进程"
+                                Checked="@cfg.Privacy.AutoDetectStreamingApps"
+                                CheckedChanged="@(v => Save(c => c.Privacy.AutoDetectStreamingApps = v))" />
+                        <Switch Label="同时隐藏本人召唤师名"
+                                Checked="@cfg.Privacy.MaskSelfName"
+                                CheckedChanged="@(v => Save(c => c.Privacy.MaskSelfName = v))" />
+                    </div>
+                }
                 else if (tab == "connection")
                 {
                     <div class="lol-set-section">
@@ -296,6 +381,13 @@
     private readonly State<string?> _tagIoStatus = new((string?)null);
     private readonly State<bool> _tagIoError = new(false);
     private readonly State<int> _rev = new(0);
+    private readonly State<bool> _aiEnabled = new(false);
+    private readonly State<string> _aiProvider = new("deepseek");
+    private readonly State<string> _aiBaseUrl = new("https://api.deepseek.com");
+    private readonly State<string> _aiModel = new("deepseek-chat");
+    private readonly State<string> _aiApiKey = new("");
+    private int _aiDraftSyncedRev = -1;
+    private bool _aiDraftSyncScheduled;
 
     private CancellationTokenSource? _copyCts;
     private bool _unmounted;
@@ -305,8 +397,18 @@
         new("data", "数据与录制", "模式 · 缓存 · 本机录制"),
         new("appearance", "外观与主题", "配色 · 深浅 · 紧凑度"),
         new("tags", "玩家标签", "", () => $"{PlayerTagEngine.SettingItems.Count} 项开关 · 导入导出"),
+        new("ai-privacy", "AI 与隐私", "AI 复盘教练 · 主播打码"),
         new("connection", "连接设置", "本机直连 · 隧道规划"),
         new("about", "关于与更新", "", () => $"v{DomainConstants.AppVersion} · 检查更新")
+    ];
+
+    private static readonly List<SegmentedOption> _aiProviderOptions =
+    [
+        new("deepseek", "DeepSeek"),
+        new("openai", "OpenAI"),
+        new("gemini", "Gemini"),
+        new("ollama", "Ollama (本地)"),
+        new("custom", "自定义")
     ];
 
     private static readonly DataPathRow[] _dataPaths =
@@ -362,7 +464,11 @@
     private static readonly IReadOnlyDictionary<string, string> _tagLabelsByKey =
         PlayerTagEngine.SettingItems.ToDictionary(it => it.Key, it => it.Label, StringComparer.Ordinal);
 
-    protected override void OnMount() => _unmounted = false;
+    protected override void OnMount()
+    {
+        _unmounted = false;
+        SyncAiDraftFromConfig();
+    }
 
     protected override void OnUnmount()
     {
@@ -373,6 +479,73 @@
     }
 
     private static string NavCls(bool active) => active ? "lol-set-nav-item lol-set-nav-active" : "lol-set-nav-item";
+
+    private void ScheduleAiDraftSync()
+    {
+        int rev = State.StateRev.Peek();
+        if (_aiDraftSyncedRev == rev || _aiDraftSyncScheduled) return;
+        _aiDraftSyncScheduled = true;
+        UiDispatcher.Post(() =>
+        {
+            _aiDraftSyncScheduled = false;
+            if (_unmounted) return;
+            SyncAiDraftFromConfig();
+        });
+    }
+
+    private void SyncAiDraftFromConfig()
+    {
+        int rev = State.StateRev.Peek();
+        if (_aiDraftSyncedRev == rev) return;
+        _aiDraftSyncedRev = rev;
+        AiCoachConfig ai = State.Config.AiCoach ?? new AiCoachConfig();
+        _aiEnabled.Value = ai.Enabled;
+        _aiProvider.Value = string.IsNullOrWhiteSpace(ai.Provider) ? "deepseek" : ai.Provider;
+        _aiBaseUrl.Value = ai.BaseUrl ?? "";
+        _aiModel.Value = ai.Model ?? "";
+        _aiApiKey.Value = ai.ApiKey ?? "";
+    }
+
+    private void OnAiProviderChanged(string provider)
+    {
+        _aiProvider.Value = provider;
+        switch (provider)
+        {
+            case "deepseek":
+                _aiBaseUrl.Value = "https://api.deepseek.com";
+                _aiModel.Value = "deepseek-chat";
+                break;
+            case "openai":
+                _aiBaseUrl.Value = "https://api.openai.com";
+                _aiModel.Value = "gpt-4o-mini";
+                break;
+            case "gemini":
+                _aiBaseUrl.Value = "https://generativelanguage.googleapis.com";
+                _aiModel.Value = "gemini-2.5-flash";
+                break;
+            case "ollama":
+                _aiBaseUrl.Value = "http://127.0.0.1:11434";
+                _aiModel.Value = "qwen2.5:7b";
+                break;
+            case "custom":
+                break;
+        }
+    }
+
+    private void SaveAiCoachSettings()
+    {
+        Save(c =>
+        {
+            c.AiCoach ??= new AiCoachConfig();
+            c.AiCoach.Enabled = _aiEnabled.Peek();
+            c.AiCoach.Provider = _aiProvider.Peek();
+            c.AiCoach.BaseUrl = _aiBaseUrl.Peek().Trim();
+            c.AiCoach.Model = _aiModel.Peek().Trim();
+            c.AiCoach.ApiKey = _aiApiKey.Peek().Trim();
+        });
+        _aiDraftSyncedRev = State.StateRev.Peek();
+        AppHost.Toast("已保存配置", "AI 复盘模型配置已写入本机 SQLite", ToastTone.Success);
+    }
 
     private void Save(Action<AppConfig> mutate)
     {

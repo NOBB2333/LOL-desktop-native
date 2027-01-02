@@ -15,9 +15,11 @@ public sealed partial class LiveArenaBoard : Component
     public LiveLobby Lobby { get; set; } = null!;
     public string? SelfPuuid { get; set; }
     public bool IsDark { get; set; }
+    public bool PrivacyActive { get; set; }
+    public bool MaskSelfName { get; set; }
     public PlayerTagSettings TagSettings { get; set; } = null!;
     public bool SuppressSelfPartyEncounters { get; set; }
-    public int RecentLimit { get; set; } = 5;
+    public int RecentLimit { get; set; } = 10;
     public int RecentColumns { get; set; } = 1;
     public IReadOnlyDictionary<string, IReadOnlyList<string>> NotesMap { get; set; } = new Dictionary<string, IReadOnlyList<string>>();
     public IReadOnlyDictionary<string, JunglePathMap> JungleMaps { get; set; } = new Dictionary<string, JunglePathMap>();
@@ -38,6 +40,8 @@ public sealed partial class LiveArenaBoard : Component
         && ReferenceEquals(Encounters, o.Encounters)
         && string.Equals(SelfPuuid, o.SelfPuuid, StringComparison.Ordinal)
         && IsDark == o.IsDark
+        && PrivacyActive == o.PrivacyActive
+        && MaskSelfName == o.MaskSelfName
         && SuppressSelfPartyEncounters == o.SuppressSelfPartyEncounters
         && RecentLimit == o.RecentLimit
         && RecentColumns == o.RecentColumns
@@ -51,6 +55,8 @@ public sealed partial class LiveArenaBoard : Component
         Lobby = o.Lobby;
         SelfPuuid = o.SelfPuuid;
         IsDark = o.IsDark;
+        PrivacyActive = o.PrivacyActive;
+        MaskSelfName = o.MaskSelfName;
         TagSettings = o.TagSettings;
         SuppressSelfPartyEncounters = o.SuppressSelfPartyEncounters;
         RecentLimit = o.RecentLimit;
@@ -110,7 +116,7 @@ public sealed partial class LiveArenaBoard : Component
                 headerLeftChildren.Add(new Text($"{ts.Title} · 均分 {ts.Score:0}") { Class = "lol-caption" });
             }
 
-            var cards = teamPlayers.Select(p => (Node)LiveClassicBoard.BuildPlayerCard(
+            var cards = teamPlayers.Select((p, idx) => (Node)LiveClassicBoard.BuildPlayerCard(
                 Backend,
                 p,
                 TagSettings,
@@ -131,7 +137,10 @@ public sealed partial class LiveArenaBoard : Component
                 encounterIndex: encounterIndex,
                 onInspectEncounter: OnInspectEncounter,
                 onOpenEncounters: OnOpenEncounters,
-                latestSelfGameId: latestSelfGameId)).ToList();
+                latestSelfGameId: latestSelfGameId,
+                privacyActive: PrivacyActive,
+                maskSelfName: MaskSelfName,
+                playerIndex: idx)).ToList();
 
             teamNodes.Add(new Div
             {

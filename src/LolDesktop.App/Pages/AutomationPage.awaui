@@ -155,7 +155,7 @@
                     </div>
 
                     <!-- Row 4: ARAM Grab -->
-                    <div @key="@("rule-aram")" class="lol-row-between flex-wrap gap-3 pt-3">
+                    <div @key="@("rule-aram")" class="lol-row-between flex-wrap gap-3 py-3 border-b" style="border-color:var(--lol-border-subtle);">
                         <Switch Label="大乱斗抢英雄（替补席）"
                                 Checked="@auto.AramGrab"
                                 CheckedChanged="@(v => Save(c => c.Automation.AramGrab = v))" />
@@ -167,6 +167,28 @@
                                          Class="w-28 shrink-0"
                                          Disabled="@(!auto.AramGrab)"
                                          ValueChanged="@(v => Save(c => c.Automation.AramSwapDelaySeconds = Math.Clamp((int)Math.Round(v), 0, 30)))" />
+                        </div>
+                    </div>
+
+                    <!-- Row 5: ARAM Trade, Team Side & Flash Key -->
+                    <div @key="@("rule-qol")" class="lol-col gap-2 pt-3">
+                        <div class="lol-row-between flex-wrap gap-3">
+                            <Switch Label="大乱斗按优先池自动响应换英雄"
+                                    Checked="@auto.AramAutoTrade"
+                                    CheckedChanged="@(v => Save(c => c.Automation.AramAutoTrade = v))" />
+                            <text class="lol-caption">收到交换请求时，若对方英雄在心愿池排名更高或胜率优势明显则自动同意</text>
+                        </div>
+                        <div class="lol-row-between flex-wrap gap-3">
+                            <Switch Label="大乱斗开局前提示蓝/红方"
+                                    Checked="@auto.AramShowTeamSide"
+                                    CheckedChanged="@(v => Save(c => c.Automation.AramShowTeamSide = v))" />
+                            <text class="lol-caption">在对局工作台标题栏提前显示「本局蓝方」或「本局红方」徽标</text>
+                        </div>
+                        <div class="lol-row-between flex-wrap gap-3">
+                            <Switch Label="一键应用技能时闪现放 D 键"
+                                    Checked="@auto.FlashOnD"
+                                    CheckedChanged="@(v => Save(c => c.Automation.FlashOnD = v))" />
+                            <text class="lol-caption">关闭则默认将闪现放置于 F 键（影响英雄出装弹窗内的「应用技能」）</text>
                         </div>
                     </div>
                 </div>

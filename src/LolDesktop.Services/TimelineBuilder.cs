@@ -19,6 +19,9 @@ public static class TimelineBuilder
         "BUILDING_KILL",
         "TURRET_PLATE_DESTROYED",
         "ITEM_PURCHASED",
+        "ITEM_SOLD",
+        "ITEM_UNDO",
+        "ITEM_DESTROYED",
         "SKILL_LEVEL_UP",
         "WARD_PLACED",
         "WARD_KILL"
@@ -69,9 +72,43 @@ public static class TimelineBuilder
                 }
             }
 
+            // SGP and LCU sample the same minute marks but their millisecond timestamps routinely differ
+            // (e.g. 60012 vs 60022). Align by nearest minute (never by exact ms or array index).
+            Dictionary<int, (long Timestamp, JsonElement Frame)> sgpFramesByMinute = IndexFramesByMinute(sgpFramesByTimestamp);
+            var usedSgpMinutes = new HashSet<int>();
+
             var frameByMinute = new Dictionary<int, (MatchTimelineFrame Frame, long Quality)>();
             var events = new List<MatchTimelineEvent>();
+            var eventKeyCounts = new Dictionary<string, int>(StringComparer.Ordinal);
             int maxObservedSeconds = gameDurationSeconds;
+
+            void AddEvents(JsonElement frameEl, bool fromSgp)
+            {
+                if (!TryGetArray(frameEl, "events", out JsonElement eventsEl)) return;
+                foreach (JsonElement evEl in eventsEl.EnumerateArray())
+                {
+                    MatchTimelineEvent? ev = ParseEvent(evEl, ResolveTeam, ResolveChamp);
+                    if (ev is null) continue;
+                    string key = EventDedupeKey(ev);
+                    if (fromSgp)
+                    {
+                        // Skip SGP copies of events LCU already delivered (multiset, so genuine
+                        // same-second duplicates such as two potions are preserved).
+                        if (eventKeyCounts.TryGetValue(key, out int seen) && seen > 0)
+                        {
+                            eventKeyCounts[key] = seen - 1;
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        eventKeyCounts[key] = eventKeyCounts.GetValueOrDefault(key) + 1;
+                    }
+                    events.Add(ev);
+                    if (ev.Seconds > maxObservedSeconds)
+                        maxObservedSeconds = ev.Seconds;
+                }
+            }
 
             if (!string.IsNullOrWhiteSpace(lcuTimelineJson))
             {
@@ -88,25 +125,16 @@ public static class TimelineBuilder
                             int minute = (int)Math.Round(timestamp / 60000.0);
                             if (minute > 0 && minute <= MaxMinutes)
                             {
-                                bool hasSgp = sgpFramesByTimestamp.TryGetValue(timestamp, out JsonElement sgpFrame);
+                                bool hasSgp = sgpFramesByMinute.TryGetValue(minute, out var sgpEntry);
+                                if (hasSgp) usedSgpMinutes.Add(minute);
                                 MatchTimelineFrame merged = BuildFrame(
-                                    minute, frameEl, hasSgp ? sgpFrame : (JsonElement?)null, ResolveTeam);
+                                    minute, timestamp, frameEl, hasSgp ? sgpEntry.Frame : (JsonElement?)null, ResolveTeam);
                                 long quality = ComputeFrameQuality(merged);
                                 if (!frameByMinute.TryGetValue(minute, out var existing) || quality >= existing.Quality)
                                     frameByMinute[minute] = (merged, quality);
                             }
 
-                            if (TryGetArray(frameEl, "events", out JsonElement eventsEl))
-                            {
-                                foreach (JsonElement evEl in eventsEl.EnumerateArray())
-                                {
-                                    MatchTimelineEvent? ev = ParseEvent(evEl, ResolveTeam, ResolveChamp);
-                                    if (ev is null) continue;
-                                    events.Add(ev);
-                                    if (ev.Seconds > maxObservedSeconds)
-                                        maxObservedSeconds = ev.Seconds;
-                                }
-                            }
+                            AddEvents(frameEl, fromSgp: false);
                         }
                     }
                 }
@@ -115,35 +143,19 @@ public static class TimelineBuilder
                 }
             }
 
-            // If LCU timeline lacked events, extract watched events from SGP frames if present.
-            if (events.Count == 0 && sgpFramesByTimestamp.Count > 0)
-            {
-                foreach (JsonElement sgpFrame in sgpFramesByTimestamp.Values)
-                {
-                    if (!TryGetArray(sgpFrame, "events", out JsonElement eventsEl)) continue;
-                    foreach (JsonElement evEl in eventsEl.EnumerateArray())
-                    {
-                        MatchTimelineEvent? ev = ParseEvent(evEl, ResolveTeam, ResolveChamp);
-                        if (ev is null) continue;
-                        events.Add(ev);
-                        if (ev.Seconds > maxObservedSeconds)
-                            maxObservedSeconds = ev.Seconds;
-                    }
-                }
-            }
+            // Union SGP events with LCU events (deduplicated). Tencent LCU timelines only carry
+            // CHAMPION_KILL / ELITE_MONSTER_KILL / BUILDING_KILL; item, skill, ward and plate events
+            // only exist on SGP DETAILS, so they must never be dropped just because LCU had kills.
+            foreach (long ts in sgpFramesByTimestamp.Keys.Order())
+                AddEvents(sgpFramesByTimestamp[ts], fromSgp: true);
 
-            // If LCU timeline had no frames at all, fall back to SGP frames (still skipping minute <= 0 and > 90).
-            if (frameByMinute.Count == 0 && sgpFramesByTimestamp.Count > 0)
+            // Minutes only present on SGP (or every minute when LCU had no frames) come from SGP alone.
+            foreach ((int minute, (long timestamp, JsonElement sgpFrame)) in sgpFramesByMinute)
             {
-                foreach ((long timestamp, JsonElement sgpFrame) in sgpFramesByTimestamp)
-                {
-                    int minute = (int)Math.Round(timestamp / 60000.0);
-                    if (minute <= 0 || minute > MaxMinutes) continue;
-                    MatchTimelineFrame frame = BuildFrame(minute, null, sgpFrame, ResolveTeam);
-                    long quality = ComputeFrameQuality(frame);
-                    if (!frameByMinute.TryGetValue(minute, out var existing) || quality >= existing.Quality)
-                        frameByMinute[minute] = (frame, quality);
-                }
+                if (minute <= 0 || minute > MaxMinutes || usedSgpMinutes.Contains(minute) || frameByMinute.ContainsKey(minute))
+                    continue;
+                MatchTimelineFrame frame = BuildFrame(minute, timestamp, null, sgpFrame, ResolveTeam);
+                frameByMinute[minute] = (frame, ComputeFrameQuality(frame));
             }
 
             var sortedFrames = frameByMinute.Values
@@ -151,7 +163,8 @@ public static class TimelineBuilder
                 .OrderBy(f => f.Minute)
                 .ToList();
 
-            events.Sort((a, b) => a.Seconds.CompareTo(b.Seconds));
+            // Stable sort: same-second item events (purchase + consumed components, undo) keep Riot's order.
+            events = events.OrderBy(e => e.Seconds).ToList();
 
             int duration = gameDurationSeconds > 0
                 ? gameDurationSeconds
@@ -215,6 +228,24 @@ public static class TimelineBuilder
 
         return map;
     }
+
+    private static Dictionary<int, (long Timestamp, JsonElement Frame)> IndexFramesByMinute(Dictionary<long, JsonElement> framesByTimestamp)
+    {
+        var byMinute = new Dictionary<int, (long Timestamp, JsonElement Frame)>();
+        foreach ((long ts, JsonElement frame) in framesByTimestamp)
+        {
+            int minute = (int)Math.Round(ts / 60000.0);
+            // Keep the sample closest to the exact minute mark when two land on the same minute.
+            if (!byMinute.TryGetValue(minute, out var existing) ||
+                Math.Abs(ts - minute * 60000L) < Math.Abs(existing.Timestamp - minute * 60000L))
+                byMinute[minute] = (ts, frame);
+        }
+        return byMinute;
+    }
+
+    private static string EventDedupeKey(MatchTimelineEvent ev) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{ev.Type}|{ev.Seconds}|{ev.KillerId}|{ev.VictimId}|{ev.ItemId}|{ev.SkillSlot}|{ev.BeforeItemId}|{ev.AfterItemId}|{ev.CreatorId}|{ev.MonsterType}|{ev.BuildingType}|{ev.LaneType}|{ev.TowerType}");
 
     private static bool TryGetFramesArray(JsonElement root, out JsonElement framesEl)
     {
@@ -282,6 +313,7 @@ public static class TimelineBuilder
 
     private static MatchTimelineFrame BuildFrame(
         int minute,
+        long timestampMs,
         JsonElement? localFrame,
         JsonElement? sgpFrame,
         Func<int, int> resolveTeam)
@@ -290,11 +322,13 @@ public static class TimelineBuilder
         var level = new int[10];
         var damage = new int[10];
         var taken = new int[10];
+        var buildings = new int[10];
         var xpArr = new int[10];
         var csArr = new int[10];
         var positions = new MapPoint[10];
 
         int blueGold = 0, redGold = 0, blueCs = 0, redCs = 0, blueXp = 0, redXp = 0;
+        bool anyBuildingDamage = false;
 
         for (int pid = 1; pid <= 10; pid++)
         {
@@ -306,6 +340,8 @@ public static class TimelineBuilder
             int lvl = Math.Max(1, PreferPositive(ReadLevel(localPf), ReadLevel(sgpPf)));
             int dmg = PreferPositive(ReadDamageToChampions(localPf), ReadDamageToChampions(sgpPf));
             int tkn = PreferPositive(ReadDamageTaken(localPf), ReadDamageTaken(sgpPf));
+            int bld = PreferPositive(ReadDamageToBuildings(localPf), ReadDamageToBuildings(sgpPf));
+            if (bld > 0) anyBuildingDamage = true;
             int cs = PreferPositive(ReadCs(localPf), ReadCs(sgpPf));
             int xp = PreferPositive(ReadXp(localPf), ReadXp(sgpPf));
             MapPoint pos = ReadPosition(localPf);
@@ -315,6 +351,7 @@ public static class TimelineBuilder
             level[idx] = lvl;
             damage[idx] = dmg;
             taken[idx] = tkn;
+            buildings[idx] = bld;
             xpArr[idx] = xp;
             csArr[idx] = cs;
             positions[idx] = pos;
@@ -350,7 +387,9 @@ public static class TimelineBuilder
             hasXp ? blueXp : null,
             hasXp ? redXp : null,
             hasXp ? xpArr : null,
-            csArr);
+            csArr,
+            timestampMs > 0 ? timestampMs : null,
+            anyBuildingDamage ? buildings : null);
     }
 
     private static MatchTimelineEvent? ParseEvent(
@@ -374,13 +413,24 @@ public static class TimelineBuilder
         string? levelUpType = null;
         string? wardType = null;
         int? creatorId = null;
+        int? beforeItemId = null;
+        int? afterItemId = null;
 
         switch (type)
         {
             case "ITEM_PURCHASED":
+            case "ITEM_SOLD":
+            case "ITEM_DESTROYED":
                 if (participantId > 0) killerId = participantId;
                 int parsedItemId = (int)GetInt64(ev, "itemId");
                 if (parsedItemId > 0) itemId = parsedItemId;
+                break;
+            case "ITEM_UNDO":
+                if (participantId > 0) killerId = participantId;
+                int parsedBefore = (int)GetInt64(ev, "beforeId");
+                int parsedAfter = (int)GetInt64(ev, "afterId");
+                if (parsedBefore > 0) beforeItemId = parsedBefore;
+                if (parsedAfter > 0) afterItemId = parsedAfter;
                 break;
             case "SKILL_LEVEL_UP":
                 if (participantId > 0) killerId = participantId;
@@ -462,7 +512,9 @@ public static class TimelineBuilder
             skillSlot,
             levelUpType,
             wardType,
-            creatorId);
+            creatorId,
+            beforeItemId,
+            afterItemId);
     }
 
     private static JsonElement? FindParticipantFrame(JsonElement frame, int participantId)
@@ -506,16 +558,43 @@ public static class TimelineBuilder
     {
         if (pf is not { } el) return 0;
         if (el.TryGetProperty("damageStats", out JsonElement ds) && ds.ValueKind == JsonValueKind.Object)
-            return (int)Math.Max(0, GetInt64(ds, "totalDamageDoneToChampions"));
-        return (int)Math.Max(0, GetInt64(el, "totalDamageDoneToChampions"));
+        {
+            long total = GetInt64(ds, "totalDamageDoneToChampions");
+            if (total <= 0)
+                total = GetInt64(ds, "physicalDamageDoneToChampions") + GetInt64(ds, "magicDamageDoneToChampions") +
+                        GetInt64(ds, "trueDamageDoneToChampions");
+            if (total > 0) return (int)Math.Min(int.MaxValue, total);
+        }
+        long flat = GetInt64(el, "totalDamageDoneToChampions");
+        if (flat <= 0)
+            flat = GetInt64(el, "physicalDamageDoneToChampions") + GetInt64(el, "magicDamageDoneToChampions") +
+                   GetInt64(el, "trueDamageDoneToChampions");
+        return (int)Math.Clamp(flat, 0, int.MaxValue);
     }
 
     private static int ReadDamageTaken(JsonElement? pf)
     {
         if (pf is not { } el) return 0;
         if (el.TryGetProperty("damageStats", out JsonElement ds) && ds.ValueKind == JsonValueKind.Object)
-            return (int)Math.Max(0, GetInt64(ds, "totalDamageTaken"));
-        return (int)Math.Max(0, GetInt64(el, "totalDamageTaken"));
+        {
+            long total = GetInt64(ds, "totalDamageTaken");
+            if (total <= 0)
+                total = GetInt64(ds, "physicalDamageTaken") + GetInt64(ds, "magicDamageTaken") + GetInt64(ds, "trueDamageTaken");
+            if (total > 0) return (int)Math.Min(int.MaxValue, total);
+        }
+        return (int)Math.Clamp(GetInt64(el, "totalDamageTaken"), 0, int.MaxValue);
+    }
+
+    private static int ReadDamageToBuildings(JsonElement? pf)
+    {
+        if (pf is not { } el) return 0;
+        if (el.TryGetProperty("damageStats", out JsonElement ds) && ds.ValueKind == JsonValueKind.Object)
+        {
+            long v = Math.Max(GetInt64(ds, "totalDamageDoneToBuildings"), GetInt64(ds, "damageDealtToBuildings"));
+            if (v > 0) return (int)Math.Min(int.MaxValue, v);
+        }
+        long flat = Math.Max(GetInt64(el, "totalDamageDoneToBuildings"), GetInt64(el, "damageDealtToBuildings"));
+        return (int)Math.Clamp(flat, 0, int.MaxValue);
     }
 
     private static MapPoint ReadPosition(JsonElement? obj)

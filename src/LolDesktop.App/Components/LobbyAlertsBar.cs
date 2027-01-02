@@ -2,6 +2,7 @@ using AwA.Arc;
 using AwAUI.UI;
 using LolDesktop.Core.Domain;
 using LolDesktop.Core.Logic;
+using LolDesktop.Core.Logic.Live;
 
 namespace LolDesktop.App.Shell.Components;
 
@@ -12,12 +13,14 @@ namespace LolDesktop.App.Shell.Components;
 public sealed partial class LobbyAlertsBar : Component
 {
     public IReadOnlyList<LobbyAlertBanner> Alerts { get; set; } = [];
+    public bool PrivacyActive { get; set; }
     public Action<string>? OnInspectPlayer { get; set; }
     public Action<string>? OnOpenEncounters { get; set; }
 
     protected override bool PropsEqual(Component other) => other is LobbyAlertsBar o
         && ReferenceEquals(Alerts, o.Alerts)
         && Alerts.Count == o.Alerts.Count
+        && PrivacyActive == o.PrivacyActive
         && (OnInspectPlayer is null) == (o.OnInspectPlayer is null)
         && (OnOpenEncounters is null) == (o.OnOpenEncounters is null);
 
@@ -25,6 +28,7 @@ public sealed partial class LobbyAlertsBar : Component
     {
         var o = (LobbyAlertsBar)other;
         Alerts = o.Alerts;
+        PrivacyActive = o.PrivacyActive;
         OnInspectPlayer = o.OnInspectPlayer;
         OnOpenEncounters = o.OnOpenEncounters;
     }
@@ -61,10 +65,21 @@ public sealed partial class LobbyAlertsBar : Component
         _ => "shrink-0 lol-blue"
     };
 
-    private Node RenderAlertRow(LobbyAlertBanner a, string key)
+    private string DisplayName(LobbyAlertBanner alert, int index) =>
+        PrivacyMasker.MaskName(alert.RiotId, null, index, PrivacyActive, isSelf: false, maskSelf: false);
+
+    private string MaskRawName(string text, LobbyAlertBanner alert, string displayName)
+    {
+        if (!PrivacyActive || string.IsNullOrEmpty(text) || string.IsNullOrEmpty(alert.RiotId))
+            return text;
+        return text.Replace(alert.RiotId, displayName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private Node RenderAlertRow(LobbyAlertBanner a, string key, int index)
     {
         string puuid = a.PlayerPuuid;
         bool isEnemy = string.Equals(a.Side, "enemy", StringComparison.OrdinalIgnoreCase);
+        string displayName = DisplayName(a, index);
 
         var actionButtons = new List<Node>(2);
         if (OnOpenEncounters is { } openEnc && (a.Kind == "encounter" || a.EncounterCount > 0))
@@ -100,7 +115,7 @@ public sealed partial class LobbyAlertsBar : Component
 
         var detailParts = new List<string>();
         if (!string.IsNullOrWhiteSpace(a.Detail))
-            detailParts.Add(a.Detail);
+            detailParts.Add(MaskRawName(a.Detail, a, displayName));
         if (!string.IsNullOrWhiteSpace(a.LastSeenAt))
         {
             string rel = FormatUtils.RelativeTime(a.LastSeenAt);
@@ -112,6 +127,7 @@ public sealed partial class LobbyAlertsBar : Component
         string summaryText = a.Summary.EndsWith(summarySuffix, StringComparison.Ordinal)
             ? a.Summary[..^summarySuffix.Length]
             : a.Summary;
+        summaryText = MaskRawName(summaryText, a, displayName);
 
         return new Div
         {
@@ -155,7 +171,7 @@ public sealed partial class LobbyAlertsBar : Component
                                     Class = "lol-row-tight min-w-0 flex-wrap",
                                     Children =
                                     [
-                                        new Text(a.RiotId) { Class = "lol-caption font-semibold lol-truncate" },
+                                        new Text(displayName) { Class = "lol-caption font-semibold lol-truncate" },
                                         new Text(summaryText) { Class = "lol-caption lol-truncate" }
                                     ]
                                 },
@@ -195,7 +211,7 @@ public sealed partial class LobbyAlertsBar : Component
         for (int i = 0; i < priorityAlerts.Count; i++)
         {
             LobbyAlertBanner a = priorityAlerts[i];
-            rows.Add(RenderAlertRow(a, $"la-p-{i}-{a.Kind}-{a.PlayerPuuid}"));
+            rows.Add(RenderAlertRow(a, $"la-p-{i}-{a.Kind}-{a.PlayerPuuid}", i));
         }
 
         // Encounter alerts collapse into one sleek 1-line summary bar by default.
@@ -215,7 +231,8 @@ public sealed partial class LobbyAlertsBar : Component
                 LobbyAlertBanner ea = encounterAlerts[i];
                 string puuid = ea.PlayerPuuid;
                 bool isEnemy = string.Equals(ea.Side, "enemy", StringComparison.OrdinalIgnoreCase);
-                string chipLabel = ea.EncounterCount > 0 ? $"{ea.RiotId} · {ea.EncounterCount}局" : ea.RiotId;
+                string eaName = DisplayName(ea, i);
+                string chipLabel = ea.EncounterCount > 0 ? $"{eaName} · {ea.EncounterCount}局" : eaName;
 
                 summaryChildren.Add(new Div
                 {
@@ -274,7 +291,7 @@ public sealed partial class LobbyAlertsBar : Component
                 for (int i = 0; i < encounterAlerts.Count; i++)
                 {
                     LobbyAlertBanner ea = encounterAlerts[i];
-                    rows.Add(RenderAlertRow(ea, $"la-e-{i}-{ea.PlayerPuuid}"));
+                    rows.Add(RenderAlertRow(ea, $"la-e-{i}-{ea.PlayerPuuid}", i));
                 }
             }
         }

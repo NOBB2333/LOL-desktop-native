@@ -253,6 +253,11 @@
                 </div>
             </div>
 
+            <!-- Climb Trajectory & 7x8 Win-Rate Heatmap -->
+            <ClimbTrajectoryCard Backend="@State.Backend"
+                                 Puuid="@conn.Puuid"
+                                 IsDark="@State.IsDark.Value" />
+
             <!-- Common Champions Top 3 (horizontal stacked rows) + CN Patch Notes -->
             <div class="lol-kpi-grid-2">
                 <div class="lol-panel">

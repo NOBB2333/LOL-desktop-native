@@ -24,7 +24,7 @@ public enum AccountPresence
 
 public static class DomainConstants
 {
-    public const string AppVersion = "4.0.0";
+    public const string AppVersion = "4.1.0";
     public const string AppName = "桌上英雄联盟";
     public const string AppId = "com.nobb2333.lol-desktop-awaui";
     public const string DataDirName = "lol-desktop-awaui";
@@ -38,7 +38,7 @@ public static class DomainConstants
     public const int SmiteSpellId = 11;
     public const int FlashSpellId = 4;
     public const int CurrentConfigVersion = 25;
-    public const string TimelineCachePrefix = "v3:";
+    public const string TimelineCachePrefix = "v4:";
     public const string ChampionAbilitiesCachePrefix = "v1:";
     public const string ChampionAbilityValuesCachePrefix = "v6:";
 }
@@ -119,7 +119,10 @@ public sealed record PlayerStatSummary(
     string Puuid,
     int? SummonerLevel,
     RankQueueSummary? SoloRank,
-    RankQueueSummary? FlexRank);
+    RankQueueSummary? FlexRank,
+    string? GameName = null,
+    string? TagLine = null,
+    int? ProfileIconId = null);
 
 public sealed record ItemSummary(int Id, string Name = "", string IconUrl = "", int? Slot = null);
 
@@ -343,11 +346,20 @@ public sealed record MatchTimelineFrame(
     int? BlueXp = null,
     int? RedXp = null,
     IReadOnlyList<int>? Xp = null,
-    IReadOnlyList<int>? Cs = null);
+    IReadOnlyList<int>? Cs = null,
+    long? TimestampMs = null,
+    IReadOnlyList<int>? BuildingDamage = null)
+{
+    /// <summary>Exact sample time in seconds (real frame timestamp when known, otherwise the rounded minute mark).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double SampleSeconds => TimestampMs is > 0 ? TimestampMs.Value / 1000.0 : Minute * 60.0;
+}
 
 /// <summary>
 /// Normalized timeline event. For <c>ITEM_PURCHASED</c>, <c>SKILL_LEVEL_UP</c>, and <c>WARD_KILL</c>,
 /// <see cref="KillerId"/> carries the acting <c>participantId</c>; for <c>WARD_PLACED</c>, prefer <see cref="CreatorId"/> (falling back to <see cref="KillerId"/>).
+/// <c>ITEM_SOLD</c> / <c>ITEM_DESTROYED</c> / <c>ITEM_UNDO</c> also carry the acting <c>participantId</c> in <see cref="KillerId"/>;
+/// <c>ITEM_UNDO</c> keeps Riot's <c>beforeId</c> / <c>afterId</c> in <see cref="BeforeItemId"/> / <see cref="AfterItemId"/>.
 /// </summary>
 public sealed record MatchTimelineEvent(
     string Type,
@@ -371,7 +383,9 @@ public sealed record MatchTimelineEvent(
     int? SkillSlot = null,
     string? LevelUpType = null,
     string? WardType = null,
-    int? CreatorId = null)
+    int? CreatorId = null,
+    int? BeforeItemId = null,
+    int? AfterItemId = null)
 {
     public bool HasPosition => PosX > 0 || PosY > 0;
 }
@@ -538,7 +552,8 @@ public sealed record LiveLobby(
     double? BpRemainingSeconds = null,
     IReadOnlyList<LiveBenchChampion>? BenchChampions = null,
     LiveRespawnStatus? SelfRespawn = null,
-    bool IsGsmEnriched = false);
+    bool IsGsmEnriched = false,
+    int? AramTeamSide = null);
 
 public sealed record ChampionOverview(
     int Id,
@@ -888,7 +903,7 @@ public sealed record QueueMetaEntry(int Id, string Name, string GameMode = "");
 
 public sealed record UiPreferences(
     bool RailCollapsed = false,
-    int RecentLimit = 5,
+    int RecentLimit = 10,
     int RecentColumns = 1,
     string MatchViewMode = "detail",
     string ChampionViewMode = "list",

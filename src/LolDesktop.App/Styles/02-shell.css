@@ -76,7 +76,25 @@
   cursor: pointer;
 }
 .lol-status-chip:hover { border-color: var(--lol-border-strong); }
-.lol-rail-utils { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 4px; }
+/* Theme + links row. The icon-only ThemeSwitcher lives in a slot whose width mirrors a nav item's
+   icon column so the sun/moon icon shares the exact same vertical axis as 设置 / nav icons above:
+   - expanded: nav icon center = 3px border-left + 11px padding + 17px/2 = 22.5px => slot 45px centered
+   - compact:  nav item is a centered 44x40 box => slot 44x40 centered in a 44px-wide utils row */
+.lol-rail-utils {
+  display: flex; flex-direction: row; align-items: center; gap: 0;
+  width: 100%; min-height: 36px;
+}
+.lol-rail-theme-slot {
+  width: 45px; height: 36px; flex-shrink: 0;
+  display: flex; flex-direction: row; align-items: center; justify-content: center;
+}
+.lol-rail-theme-label {
+  flex: 1; min-width: 0; margin-left: -4px;
+  font-size: 12.5px; font-weight: 500; color: var(--arc-text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.lol-rail-utils-compact { width: 44px; justify-content: center; }
+.lol-rail-utils-compact .lol-rail-theme-slot { width: 44px; height: 40px; }
 
 .lol-workspace {
   flex: 1; min-width: 0; min-height: 0;
@@ -132,11 +150,11 @@
   margin-left: 8px;
 }
 .lol-super-search {
-  width: 270px;
+  width: 268px;
   transition: width var(--lol-dur-fast) var(--lol-ease-out);
 }
 .lol-super-search-open {
-  width: 310px;
+  width: 300px;
 }
 .lol-super-bar {
   height: 30px;
@@ -217,4 +235,139 @@
 .lol-super-item-primary:hover {
   background: var(--lol-accent-soft);
   border-color: var(--lol-accent);
+}
+
+/* Topbar Presence Quick Menu & Privacy Mode Toggle */
+.lol-presence-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.lol-presence-trigger {
+  height: 28px;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border-radius: var(--lol-r-pill);
+  background: var(--lol-surface-1);
+  border: 1px solid var(--lol-border);
+  color: var(--arc-foreground);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color var(--lol-dur-fast) var(--lol-ease-out),
+              background-color var(--lol-dur-fast) var(--lol-ease-out);
+}
+.lol-presence-trigger:hover,
+.lol-presence-trigger-open {
+  border-color: var(--lol-accent-border);
+  background: var(--lol-surface-2);
+}
+.lol-presence-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--lol-r-pill);
+  flex-shrink: 0;
+}
+.lol-presence-dot-mobile {
+  background: var(--lol-blue);
+  box-shadow: 0 0 0 2px var(--lol-blue-soft);
+}
+.lol-presence-dropdown {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 6px;
+  z-index: 835;
+  width: 332px;
+  max-width: 92vw;
+  padding: 12px;
+  border-radius: var(--lol-r-lg);
+  background: var(--lol-surface-3);
+  border: 1px solid var(--lol-border-strong);
+  box-shadow: var(--lol-shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.lol-presence-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+.lol-presence-opt {
+  height: 30px;
+  padding: 0 4px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-surface-1);
+  border: 1px solid var(--lol-border-subtle);
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: border-color var(--lol-dur-fast) var(--lol-ease-out),
+              background-color var(--lol-dur-fast) var(--lol-ease-out);
+}
+.lol-presence-opt:hover {
+  border-color: var(--lol-border-strong);
+  background: var(--arc-ghost-raised-hover);
+}
+.lol-presence-opt-active {
+  background: var(--lol-accent-soft);
+  border-color: var(--lol-accent);
+  color: var(--lol-accent);
+}
+.lol-presence-preset {
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: var(--lol-r-pill);
+  background: var(--lol-surface-1);
+  border: 1px solid var(--lol-border-subtle);
+  color: var(--arc-text-secondary);
+  cursor: pointer;
+  transition: border-color var(--lol-dur-fast) var(--lol-ease-out),
+              background-color var(--lol-dur-fast) var(--lol-ease-out);
+}
+.lol-presence-preset:hover {
+  border-color: var(--lol-accent-border);
+  background: var(--lol-accent-soft);
+  color: var(--lol-accent);
+}
+
+.lol-privacy-btn {
+  height: 28px;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border-radius: var(--lol-r-pill);
+  background: var(--lol-surface-1);
+  border: 1px solid var(--lol-border);
+  color: var(--arc-text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color var(--lol-dur-fast) var(--lol-ease-out),
+              background-color var(--lol-dur-fast) var(--lol-ease-out),
+              color var(--lol-dur-fast) var(--lol-ease-out);
+}
+.lol-privacy-btn:hover {
+  border-color: var(--lol-border-strong);
+  color: var(--arc-foreground);
+}
+.lol-privacy-btn-active {
+  background: var(--lol-amber-soft);
+  border-color: var(--lol-amber);
+  color: var(--lol-amber);
+}
+[data-arc-theme="dark"] .lol-privacy-btn-active {
+  background: var(--lol-amber-soft);
+  border-color: var(--lol-amber);
+  color: var(--lol-amber);
 }

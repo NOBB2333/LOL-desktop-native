@@ -1,5 +1,6 @@
 using System.Text.Json;
 using LolDesktop.Core.Domain;
+using LolDesktop.Core.Logic.Tools;
 using LolDesktop.Lcu;
 
 namespace LolDesktop.Services;
@@ -14,6 +15,7 @@ public sealed class AutomationEngine
     public const int MinShowAndLockDelayMs = 250;
     public const int ReadyCheckConfirmRetryWindowMs = 300;
     public const int AramSwapCooldownMs = 3000;
+    public const int AramTradeCooldownMs = 2000;
 
     private static readonly string[] ReadyCheckRoutes =
     [
@@ -27,12 +29,14 @@ public sealed class AutomationEngine
     private readonly Dictionary<int, long> _actionHoverMs = [];
     private readonly Dictionary<int, long> _benchFirstSeenMs = [];
     private long _lastAramSwapMs;
+    private long _lastAramTradeMs;
 
     public async Task<IReadOnlyList<AutomationActionResult>> TickAsync(
         AutomationConfig config,
         string? phase,
         LcuHttpClient http,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyDictionary<int, double>? aramWinRates = null)
     {
         var results = new List<AutomationActionResult>();
         if (!config.Enabled || !http.HasCredentials)
@@ -52,10 +56,10 @@ public sealed class AutomationEngine
             }
         }
 
-        if ((config.AutoPick || config.AutoBan || config.AramGrab) &&
+        if ((config.AutoPick || config.AutoBan || config.AramGrab || config.AramAutoTrade) &&
             string.Equals(phase, "ChampSelect", StringComparison.OrdinalIgnoreCase))
         {
-            await HandleChampSelectAsync(config, http, results, ct).ConfigureAwait(false);
+            await HandleChampSelectAsync(config, http, results, aramWinRates, ct).ConfigureAwait(false);
         }
         else
         {
@@ -171,6 +175,7 @@ public sealed class AutomationEngine
         AutomationConfig config,
         LcuHttpClient http,
         List<AutomationActionResult> results,
+        IReadOnlyDictionary<int, double>? aramWinRates,
         CancellationToken ct)
     {
         string sessionJson;
@@ -229,6 +234,108 @@ public sealed class AutomationEngine
             AutomationActionResult? swap = await HandleAramBenchAsync(config, session, currentChampId, http, ct).ConfigureAwait(false);
             if (swap is not null) results.Add(swap);
         }
+
+        if (config.Enabled && !config.AdvisoryMode && config.AramAutoTrade && GetBool(session, "benchEnabled"))
+        {
+            AutomationActionResult? trade = await HandleAramTradeAsync(config, session, localCellId, currentChampId, aramWinRates, http, ct)
+                .ConfigureAwait(false);
+            if (trade is not null) results.Add(trade);
+        }
+    }
+
+    private async Task<AutomationActionResult?> HandleAramTradeAsync(
+        AutomationConfig config,
+        JsonElement session,
+        int localCellId,
+        int currentChampId,
+        IReadOnlyDictionary<int, double>? aramWinRates,
+        LcuHttpClient http,
+        CancellationToken ct)
+    {
+        if (!config.Enabled || config.AdvisoryMode || !config.AramAutoTrade || currentChampId <= 0)
+            return null;
+
+        long tradeId = 0;
+        int offeredChampId = 0;
+
+        // First query ongoing-trade (includes exact requesterChampionId and initiatedByLocalPlayer).
+        try
+        {
+            string ongoingJson = await http.GetJsonAsync("/lol-champ-select/v1/ongoing-trade", BudgetKind.Action, cancellationToken: ct)
+                .ConfigureAwait(false);
+            using var ongoingDoc = JsonDocument.Parse(ongoingJson);
+            JsonElement ongoing = ongoingDoc.RootElement;
+            if (ongoing.ValueKind == JsonValueKind.Object &&
+                string.Equals(GetString(ongoing, "state"), "RECEIVED", StringComparison.OrdinalIgnoreCase) &&
+                !GetBool(ongoing, "initiatedByLocalPlayer"))
+            {
+                tradeId = GetInt64(ongoing, "id");
+                offeredChampId = (int)GetInt64(ongoing, "requesterChampionId");
+            }
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { }
+
+        // Fallback: inspect session.trades when ongoing-trade endpoint is empty or unavailable.
+        if ((tradeId <= 0 || offeredChampId <= 0) &&
+            session.TryGetProperty("trades", out JsonElement tradesEl) &&
+            tradesEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement t in tradesEl.EnumerateArray())
+            {
+                if (t.ValueKind != JsonValueKind.Object) continue;
+                if (!string.Equals(GetString(t, "state"), "RECEIVED", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                int cellId = (int)GetInt64(t, "cellId");
+                if (cellId == localCellId) continue;
+                long candidateId = GetInt64(t, "id");
+                int champForCell = ReadTeamChampionByCellId(session, cellId);
+                if (candidateId > 0 && champForCell > 0)
+                {
+                    tradeId = candidateId;
+                    offeredChampId = champForCell;
+                    break;
+                }
+            }
+        }
+
+        if (tradeId <= 0 || offeredChampId <= 0)
+            return null;
+
+        AramTradeDecision decision = InhouseBalancer.EvaluateAramTrade(
+            currentChampId, offeredChampId, config.AramChampionIds, aramWinRates);
+        if (decision.Action is not ("accept" or "decline"))
+            return null;
+
+        long nowMs = Environment.TickCount64;
+        lock (_gate)
+        {
+            if (_lastAramTradeMs > 0 && nowMs - _lastAramTradeMs < AramTradeCooldownMs)
+                return null;
+            _lastAramTradeMs = nowMs;
+        }
+
+        bool accept = string.Equals(decision.Action, "accept", StringComparison.Ordinal);
+        ClientActionResult outcome = await LcuLootAndLobbyClient.RespondAramTradeAsync(http, tradeId, accept, ct)
+            .ConfigureAwait(false);
+        return new AutomationActionResult(
+            "aram-trade",
+            (int)Math.Clamp(tradeId, 0, int.MaxValue),
+            offeredChampId,
+            outcome.Ok,
+            outcome.Ok ? $"{(accept ? "已自动接受" : "已自动拒绝")}交换：{decision.Reason}" : outcome.Message);
+    }
+
+    private static int ReadTeamChampionByCellId(JsonElement session, int cellId)
+    {
+        if (!session.TryGetProperty("myTeam", out JsonElement myTeam) || myTeam.ValueKind != JsonValueKind.Array)
+            return 0;
+        foreach (JsonElement m in myTeam.EnumerateArray())
+        {
+            if (m.ValueKind == JsonValueKind.Object && (int)GetInt64(m, "cellId") == cellId)
+                return (int)GetInt64(m, "championId");
+        }
+        return 0;
     }
 
     private async Task<AutomationActionResult> ExecutePickAsync(

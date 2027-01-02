@@ -4,6 +4,7 @@ using AwAUI.Platform;
 using AwAUI.UI;
 using LolDesktop.Core.Domain;
 using LolDesktop.Core.Logic;
+using LolDesktop.Core.Logic.Live;
 using LolDesktop.Core.Storage;
 using LolDesktop.Services;
 
@@ -229,6 +230,7 @@ public sealed class AppState : IDisposable
     private Timer? _pollTimer;
     private int _tickRunning;
     private long _lastWsConnRefreshMs;
+    private long _lastPrivacyCheckMs;
 
     public event Action? FocusSearchRequested;
 
@@ -251,6 +253,8 @@ public sealed class AppState : IDisposable
     public State<string?> ErrorBanner { get; } = new((string?)null);
     public State<int> PendingErrorCount { get; } = new(0);
     public State<FixturePreviewOptions> PreviewOptions { get; } = new(new FixturePreviewOptions());
+    public State<bool> PrivacyActive { get; } = new(false);
+    public State<ChatPresenceState?> MyPresence { get; } = new((ChatPresenceState?)null);
 
     // Cross-page navigation hints
     public string? PendingSearchQuery { get; set; }
@@ -281,6 +285,7 @@ public sealed class AppState : IDisposable
         Preferences.Value = prefs;
         RailCollapsed.Value = prefs.RailCollapsed;
         CurrentMode.Value = mode;
+        PrivacyActive.Value = cfg.Privacy.StreamerMode;
         IsDark.Value = AppThemeController.ParseAppearance(cfg.Appearance.ColorMode) == ArcAppearance.Dark;
         AppThemeController.ThemeChanged += OnThemeChanged;
         AppHost.HostAttached += OnHostAttached;
@@ -295,7 +300,9 @@ public sealed class AppState : IDisposable
         // Kick off initial connection probe asynchronously (zero blocking on UI startup!)
         _ = Task.Run(async () =>
         {
+            await RefreshPrivacyActiveAsync().ConfigureAwait(false);
             await RefreshConnectionAsync().ConfigureAwait(false);
+            await RefreshMyPresenceAsync().ConfigureAwait(false);
             StartBackgroundLoop();
         });
     }
@@ -408,8 +415,15 @@ public sealed class AppState : IDisposable
         Preferences.Value = prefs;
         RailCollapsed.Value = prefs.RailCollapsed;
         CurrentMode.Value = mode;
+        MyPresence.Value = null;
+        PrivacyActive.Value = Config.Privacy.StreamerMode;
         StateRev.Value++;
-        _ = RefreshConnectionAsync();
+        _ = Task.Run(async () =>
+        {
+            await RefreshPrivacyActiveAsync().ConfigureAwait(false);
+            await RefreshConnectionAsync().ConfigureAwait(false);
+            await RefreshMyPresenceAsync().ConfigureAwait(false);
+        });
     }
 
     public void UpdatePreferences(Func<UiPreferences, UiPreferences> mutate)
@@ -442,6 +456,11 @@ public sealed class AppState : IDisposable
         {
             _backend.SaveConfig(config);
             AppThemeController.Apply(config.Appearance.Theme, config.Appearance.ColorMode, config.Appearance.Compact);
+            PrivacyActive.Value = config.Privacy.StreamerMode || (PrivacyActive.Peek() && config.Privacy.AutoDetectStreamingApps);
+            if (config.Privacy.AutoDetectStreamingApps && !config.Privacy.StreamerMode)
+                _ = RefreshPrivacyActiveAsync();
+            else if (!config.Privacy.AutoDetectStreamingApps)
+                PrivacyActive.Value = config.Privacy.StreamerMode;
             ConfigSaveState.Value = "saved";
             StateRev.Value++;
         }
@@ -450,6 +469,70 @@ public sealed class AppState : IDisposable
             ConfigSaveState.Value = "error";
             ReportError($"保存设置失败：{ex.Message}");
         }
+    }
+
+    public void TogglePrivacyMode()
+    {
+        AppConfig cfg = Config;
+        bool target = !PrivacyActive.Peek();
+        cfg.Privacy.StreamerMode = target;
+        if (!target && cfg.Privacy.AutoDetectStreamingApps && _backend.IsStreamingAppRunning())
+            cfg.Privacy.AutoDetectStreamingApps = false;
+        SaveConfig(cfg);
+        PrivacyActive.Value = target;
+        string enabledDesc = cfg.Privacy.MaskSelfName
+            ? "已隐藏其他玩家与顶栏自己的召唤师昵称"
+            : "已隐藏其他玩家昵称（可在设置中开启「同时隐藏自己」）";
+        AppHost.Toast(
+            target ? "已开启隐私模式" : "已关闭隐私模式",
+            target ? enabledDesc : "已恢复显示召唤师昵称",
+            target ? ToastTone.Success : ToastTone.Default);
+    }
+
+    public string MaskDisplayName(string? riotId, string? fallbackRole, int idx = 0, bool isSelf = false) =>
+        PrivacyMasker.MaskName(riotId, fallbackRole, idx, PrivacyActive.Peek(), isSelf, Config.Privacy.MaskSelfName);
+
+    public Task RefreshPrivacyActiveAsync()
+    {
+        ILolBackend backend = _backend;
+        PrivacyConfig privacy = Config.Privacy;
+        if (privacy.StreamerMode || !privacy.AutoDetectStreamingApps)
+        {
+            bool active = privacy.StreamerMode;
+            UiDispatcher.Post(() =>
+            {
+                if (!_disposed && PrivacyActive.Peek() != active)
+                    PrivacyActive.Value = active;
+            });
+            return Task.CompletedTask;
+        }
+        return Task.Run(() =>
+        {
+            bool active = false;
+            try { active = backend.IsStreamingAppRunning(); }
+            catch { active = false; }
+            UiDispatcher.Post(() =>
+            {
+                if (!_disposed && ReferenceEquals(_backend, backend) && PrivacyActive.Peek() != active)
+                    PrivacyActive.Value = active;
+            });
+        });
+    }
+
+    public async Task RefreshMyPresenceAsync()
+    {
+        ILolBackend backend = _backend;
+        try
+        {
+            ChatPresenceState? presence = await backend.GetMyPresenceAsync(_cts.Token).ConfigureAwait(false);
+            if (_disposed || !ReferenceEquals(_backend, backend)) return;
+            UiDispatcher.Post(() =>
+            {
+                if (!_disposed && ReferenceEquals(_backend, backend))
+                    MyPresence.Value = presence;
+            });
+        }
+        catch { }
     }
 
     public void ReportError(string message)
@@ -525,6 +608,12 @@ public sealed class AppState : IDisposable
                     if (_backend is LiveBackendService live)
                     {
                         await live.BackgroundTickAsync(_cts.Token).ConfigureAwait(false);
+                    }
+                    long nowMs = Environment.TickCount64;
+                    long prevCheck = Interlocked.Read(ref _lastPrivacyCheckMs);
+                    if (nowMs - prevCheck >= 10_000 && Interlocked.CompareExchange(ref _lastPrivacyCheckMs, nowMs, prevCheck) == prevCheck)
+                    {
+                        await RefreshPrivacyActiveAsync().ConfigureAwait(false);
                     }
                 }
                 catch { }

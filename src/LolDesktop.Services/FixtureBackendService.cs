@@ -10,6 +10,8 @@ using LolDesktop.Core.Logic.Shortcuts;
 using LolDesktop.Core.Logic.Tags;
 using LolDesktop.Core.Serialization;
 using LolDesktop.Core.Storage;
+using LolDesktop.Lcu;
+using CoreLcuEventMessage = LolDesktop.Core.Domain.LcuEventMessage;
 
 namespace LolDesktop.Services;
 
@@ -25,13 +27,19 @@ public sealed class FixtureBackendService : ILolBackend
     private readonly List<FriendRecord> _friends;
     private readonly IReadOnlyList<FriendGroup> _friendGroups;
     private readonly HashSet<string> _claimedKeys = new(StringComparer.OrdinalIgnoreCase);
+    private int _fixtureBackgroundSkinId = 103001;
+    private ChatPresenceState _fixturePresence = FixtureDataProvider.CreateChatPresence();
+    private readonly List<LootItemSummary> _fixtureLoot = [.. FixtureDataProvider.CreateLootItems()];
+    private int _fixtureBlueEssence = 14850;
+    private readonly Dictionary<string, AiCoachReport> _fixtureAiCoachCache = new(StringComparer.OrdinalIgnoreCase);
+    private string? _fixtureLastRunePage;
 
     public DataMode Mode => DataMode.Fixture;
     public AppConfig Config { get; private set; }
     public AppPaths Paths { get; }
     public FixturePreviewOptions PreviewOptions { get; private set; }
 
-    public event Action<LcuEventMessage>? LcuEventReceived;
+    public event Action<CoreLcuEventMessage>? LcuEventReceived;
     public event Action<string>? ShortcutTriggered;
     public event Action<ConnectionState>? ConnectionChanged;
 
@@ -92,7 +100,7 @@ public sealed class FixtureBackendService : ILolBackend
     public Task<LiveLobby> GetLiveRosterAsync(CancellationToken ct = default)
         => Task.FromResult(EnrichFixtureLobby(FixtureDataProvider.CreateLobby(PreviewOptions)));
 
-    private static LiveLobby EnrichFixtureLobby(LiveLobby lobby)
+    private LiveLobby EnrichFixtureLobby(LiveLobby lobby)
     {
         var dmgMap = new Dictionary<int, double>
         {
@@ -123,7 +131,10 @@ public sealed class FixtureBackendService : ILolBackend
             BpPhase = isChampSelect ? "BAN_PICK" : null,
             BpRemainingSeconds = isChampSelect ? 24.0 : null,
             Version = 1,
-            Unchanged = false
+            Unchanged = false,
+            AramTeamSide = isChampSelect || string.Equals(lobby.Phase, "InProgress", StringComparison.OrdinalIgnoreCase)
+                ? (PreviewOptions.SelfSideRed ? DomainConstants.TeamRed : DomainConstants.TeamBlue)
+                : null
         };
     }
 
@@ -653,15 +664,24 @@ public sealed class FixtureBackendService : ILolBackend
     public Task<AssetPayload> GetAssetAsync(string kind, long id, string? path = null, CancellationToken ct = default)
     {
         // In fixture mode, fall back cleanly to CommunityDragon / DataDragon URLs without disk pollution
-        string? url = kind switch
+        string norm = (kind ?? "").Trim().ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(path) && AssetService.IsLcuAssetPath(path))
+        {
+            string splashUrl = AssetService.BuildCommunityDragonPathUrl(path);
+            string pathMime = path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
+                ? "image/jpeg"
+                : "image/png";
+            return Task.FromResult(new AssetPayload("path", id, pathMime, [], splashUrl, "fixture"));
+        }
+
+        string? url = norm switch
         {
             "item" when id > 0 => FormatUtils.RecordingItemImageUrl((int)id),
-            "champion" when id > 0 => $"https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-icons/{id}.png",
-            "profile" when id > 0 => $"https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/profile-icons/{id}.jpg",
-            "spell" when id > 0 => $"https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/data/spells/icons2d/summoner_flash.png",
+            "champion" or "profile" or "spell" when id > 0 => AssetService.BuildCommunityDragonUrl(norm, id),
             _ => null
         };
-        return Task.FromResult(new AssetPayload(kind, id, "image/png", [], url, "fixture"));
+        string mime = norm == "profile" ? "image/jpeg" : "image/png";
+        return Task.FromResult(new AssetPayload(kind ?? norm, id, mime, [], url, "fixture"));
     }
 
     public Task<AnnouncementNotice?> GetAnnouncementAsync(bool force = false, CancellationToken ct = default)
@@ -710,6 +730,225 @@ public sealed class FixtureBackendService : ILolBackend
     }
 
     public IReadOnlyList<FailedRequestEntry> GetRecentHttpFailures() => [];
+
+    // v4.1 Full Feature Suite
+
+    public Task<IReadOnlyList<ChampionSkinEntry>> GetChampionSkinsAsync(int championId, CancellationToken ct = default)
+        => Task.FromResult(FixtureDataProvider.CreateChampionSkins(championId));
+
+    public Task<ClientActionResult> SetProfileBackgroundAsync(int skinId, CancellationToken ct = default)
+    {
+        if (skinId <= 0)
+            return Task.FromResult(new ClientActionResult(false, "请选择有效的皮肤背景 ID"));
+        _fixtureBackgroundSkinId = skinId;
+        return Task.FromResult(new ClientActionResult(true, "演示模式：已更新生涯背景皮肤", $"skinId={skinId}"));
+    }
+
+    public Task<ChatPresenceState?> GetMyPresenceAsync(CancellationToken ct = default)
+        => Task.FromResult<ChatPresenceState?>(_fixturePresence);
+
+    public Task<ClientActionResult> UpdateMyPresenceAsync(ChatPresenceState state, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        _fixturePresence = state;
+        return Task.FromResult(new ClientActionResult(true, "演示模式：已更新在线状态与签名"));
+    }
+
+    public Task<ClientActionResult> CustomizeProfileAsync(ProfileCustomizeRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var applied = new List<string>();
+        if (request.BackgroundSkinId is > 0)
+        {
+            _fixtureBackgroundSkinId = request.BackgroundSkinId.Value;
+            applied.Add("生涯背景");
+        }
+        if (request.ProfileIconId is > 0)
+            applied.Add("召唤师头像");
+        if (request.ClearChallengeTokens || request.ChallengeIds is not null || request.TitleId is not null)
+            applied.Add(request.ClearChallengeTokens ? "已清空勋章/称号" : "勋章与称号");
+        if (request.RankedTier is not null || request.RankedDivision is not null)
+        {
+            _fixturePresence = _fixturePresence with
+            {
+                RankedTier = request.RankedTier ?? _fixturePresence.RankedTier,
+                RankedDivision = request.RankedDivision ?? _fixturePresence.RankedDivision
+            };
+            applied.Add("段位展示");
+        }
+        if (applied.Count == 0)
+            return Task.FromResult(new ClientActionResult(false, "未指定任何资料修改项"));
+        return Task.FromResult(new ClientActionResult(true, $"演示模式：资料已更新（{string.Join("、", applied)}）", $"bg={_fixtureBackgroundSkinId}"));
+    }
+
+    public Task<ClientActionResult> ApplyRunePageAsync(BuildRuneSet runes, string championName, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(runes);
+        int[] perkIds = LcuPersonalizeClient.BuildSelectedPerkIds(runes);
+        if (runes.PrimaryStyleId <= 0 || runes.SubStyleId <= 0 || perkIds.Length == 0)
+            return Task.FromResult(new ClientActionResult(false, "符文数据不完整，无法应用"));
+        _fixtureLastRunePage = LcuPersonalizeClient.BuildRunePageName(championName);
+        return Task.FromResult(new ClientActionResult(true, $"演示模式：已应用符文页 {_fixtureLastRunePage}"));
+    }
+
+    public Task<ClientActionResult> ApplySummonerSpellsAsync(int spell1Id, int spell2Id, bool flashOnD, CancellationToken ct = default)
+    {
+        if (spell1Id <= 0 || spell2Id <= 0 || spell1Id == spell2Id)
+            return Task.FromResult(new ClientActionResult(false, "召唤师技能配置无效"));
+        (int s1, int s2) = LcuPersonalizeClient.NormalizeSpellSlots(spell1Id, spell2Id, flashOnD);
+        string slotHint = s1 == DomainConstants.FlashSpellId ? "闪现在 D" : s2 == DomainConstants.FlashSpellId ? "闪现在 F" : "已按顺序应用";
+        return Task.FromResult(new ClientActionResult(true, $"演示模式：已应用召唤师技能（{slotHint}）", $"spell1Id={s1},spell2Id={s2}"));
+    }
+
+    public Task<IReadOnlyList<LootItemSummary>> GetLootItemsAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<LootItemSummary>>([.. _fixtureLoot]);
+
+    public Task<ClientActionResult> ExecuteDisenchantPlanAsync(LootDisenchantPlan plan, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (plan.Items.Count == 0)
+            return Task.FromResult(new ClientActionResult(false, "当前分解计划为空"));
+
+        int removedUnits = 0;
+        foreach (LootDisenchantPlanItem item in plan.Items)
+        {
+            int idx = _fixtureLoot.FindIndex(l =>
+                string.Equals(l.LootId, item.LootId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(l.LootName, item.LootName, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0) continue;
+
+            LootItemSummary current = _fixtureLoot[idx];
+            int take = Math.Clamp(item.RepeatCount, 0, current.Count);
+            if (take <= 0) continue;
+            removedUnits += take;
+            if (take >= current.Count) _fixtureLoot.RemoveAt(idx);
+            else _fixtureLoot[idx] = current with { Count = current.Count - take };
+        }
+
+        _fixtureBlueEssence += plan.TotalBlueEssence;
+        return Task.FromResult(new ClientActionResult(
+            true,
+            $"演示模式：已分解 {removedUnits} 件战利品（+{plan.TotalBlueEssence} 蓝精萃 / +{plan.TotalOrangeEssence} 橙精萃）"));
+    }
+
+    public Task<ClientActionResult> OpenLootBoxAsync(string lootName, string recipeName, int repeat = 1, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(lootName) || string.IsNullOrWhiteSpace(recipeName))
+            return Task.FromResult(new ClientActionResult(false, "战利品配方参数不完整"));
+
+        int safeRepeat = Math.Max(1, repeat);
+        int idx = _fixtureLoot.FindIndex(l =>
+            string.Equals(l.LootId, lootName, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(l.LootName, lootName, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0)
+        {
+            LootItemSummary cur = _fixtureLoot[idx];
+            if (safeRepeat >= cur.Count) _fixtureLoot.RemoveAt(idx);
+            else _fixtureLoot[idx] = cur with { Count = cur.Count - safeRepeat };
+        }
+        return Task.FromResult(new ClientActionResult(true, $"演示模式：已开启 {lootName} ×{safeRepeat}", recipeName));
+    }
+
+    public Task<(int CurrentBe, IReadOnlyList<StoreChampionOffer> Offers)> GetStoreChampionOffersAsync(CancellationToken ct = default)
+        => Task.FromResult((_fixtureBlueEssence, FixtureDataProvider.CreateStoreChampionOffers()));
+
+    public Task<ClientActionResult> Create5v5PracticeToolAsync(string? lobbyName = null, CancellationToken ct = default)
+    {
+        string safeName = string.IsNullOrWhiteSpace(lobbyName) ? "LolDesktop 5v5 训练营" : lobbyName.Trim();
+        return Task.FromResult(new ClientActionResult(true, $"演示模式：已模拟创建 5v5 训练营「{safeName}」"));
+    }
+
+    public Task<IReadOnlyList<InhousePlayerEntry>> GetInhouseRosterAsync(CancellationToken ct = default)
+        => Task.FromResult(FixtureDataProvider.CreateInhouseRoster());
+
+    public bool IsStreamingAppRunning() => false;
+
+    public AiCoachReport? GetCachedAiCoachReport(long gameId, string? subjectPuuid = null)
+    {
+        string focus = string.IsNullOrWhiteSpace(subjectPuuid) ? "fixture-ally-2" : subjectPuuid.Trim();
+        string key = AiCoachClient.BuildCacheKey(gameId, focus);
+        return _fixtureAiCoachCache.TryGetValue(key, out AiCoachReport? cached) ? cached : null;
+    }
+
+    public async Task<AiCoachReport> GenerateAiCoachReportAsync(
+        long gameId,
+        string? subjectPuuid = null,
+        Action<string>? onDelta = null,
+        bool forceRefresh = false,
+        CancellationToken ct = default)
+    {
+        string focus = string.IsNullOrWhiteSpace(subjectPuuid) ? "fixture-ally-2" : subjectPuuid.Trim();
+        string key = AiCoachClient.BuildCacheKey(gameId, focus);
+        if (!forceRefresh && _fixtureAiCoachCache.TryGetValue(key, out AiCoachReport? cached))
+        {
+            onDelta?.Invoke(cached.MarkdownBody);
+            return cached;
+        }
+
+        AiCoachReport sample = FixtureDataProvider.CreateSampleAiCoachReport(gameId) with
+        {
+            SubjectPuuid = focus,
+            CreatedAtUtc = DateTimeOffset.UtcNow.ToString("O")
+        };
+
+        if (onDelta is not null)
+        {
+            const int chunkSize = 48;
+            string body = sample.MarkdownBody;
+            for (int i = 0; i < body.Length; i += chunkSize)
+            {
+                ct.ThrowIfCancellationRequested();
+                int len = Math.Min(chunkSize, body.Length - i);
+                onDelta(body.Substring(i, len));
+                await Task.Delay(5, ct).ConfigureAwait(false);
+            }
+        }
+
+        _fixtureAiCoachCache[key] = sample;
+        return sample;
+    }
+
+    public Task<ClimbTrajectoryReport> GetClimbTrajectoryAsync(string? puuid = null, int limitGames = 30, CancellationToken ct = default)
+    {
+        _ = puuid;
+        var matches = FixtureDataProvider.CreateClimbTrajectoryMatches()
+            .Take(Math.Clamp(limitGames, 1, 50))
+            .ToList();
+        var conn = FixtureDataProvider.CreateConnection();
+        int? rankScore = HiddenMmrEstimator.RankScore(conn.SoloRank);
+        int[] lpDeltas = [22, -18, 24, -17, 46, -19, 23, -18, 25, -17];
+        HiddenMmrEstimate mmr = HiddenMmrEstimator.Estimate(lpDeltas, rankScore, provisional: false, lobbyAverageScore: 2240);
+        return Task.FromResult(ClimbTrajectoryEngine.Compute(
+            matches,
+            mmr,
+            rankScore,
+            lpSnapshots: null,
+            lobbyBaselineMmr: 2240,
+            localOffset: TimeSpan.FromHours(8)));
+    }
+
+    public Task<IReadOnlyList<HighlightBookmark>> GetHighlightBookmarksAsync(long gameId, string? subjectPuuid = null, CancellationToken ct = default)
+    {
+        var match = FixtureDataProvider.CreateMatches(PreviewOptions).FirstOrDefault(m => m.GameId == gameId);
+        if (match is null)
+            return Task.FromResult(FixtureDataProvider.CreateHighlightBookmarks(gameId));
+
+        string focus = string.IsNullOrWhiteSpace(subjectPuuid) ? "fixture-ally-2" : subjectPuuid.Trim();
+        MatchTimeline timeline = FixtureDataProvider.CreateTimeline(gameId, PreviewOptions);
+        MatchReviewReport review = MatchReviewAnalyzer.Analyze(match, timeline, focus);
+        IReadOnlyList<HighlightBookmark> extracted = HighlightBookmarkEngine.Extract(match, timeline, review, focus);
+        return Task.FromResult(extracted.Count > 0 ? extracted : FixtureDataProvider.CreateHighlightBookmarks(gameId));
+    }
+
+    public Task<string?> GetReplaysDirectoryAsync(CancellationToken ct = default)
+        => Task.FromResult<string?>(Path.Combine(Paths.AppDataPath, "Replays"));
+
+    public Task<IReadOnlyList<DuoSynergyHint>> GetDuoSynergiesAsync(IReadOnlyList<PlayerProfile> allyPlayers, string? selfPuuid = null, CancellationToken ct = default)
+    {
+        IReadOnlyList<EncounterRecord> encounters = FixtureDataProvider.CreateEncounters();
+        IReadOnlyList<DuoSynergyHint> hints = DuoSynergyEngine.Analyze(encounters, allyPlayers, selfPuuid ?? "fixture-ally-2");
+        return Task.FromResult(hints.Count > 0 ? hints : FixtureDataProvider.CreateDuoSynergies());
+    }
 
     public void Dispose() { }
 }
