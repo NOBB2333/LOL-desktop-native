@@ -110,7 +110,8 @@ public sealed record AiCoachReport(
     string Model,
     string MarkdownBody,
     string CreatedAtUtc,
-    int PromptChars);
+    int PromptChars,
+    string Style = "pro");
 
 // C9 Climb Trajectory & Heatmap
 

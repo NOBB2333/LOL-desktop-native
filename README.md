@@ -1,11 +1,13 @@
-# 桌上英雄联盟 · AwAUI (v4.2.0)
+# 桌上英雄联盟 · AwAUI (v4.2.1)
 
-[![Version](https://img.shields.io/badge/version-4.2.0-2563eb)](#)
+[![Version](https://img.shields.io/badge/version-4.2.1-2563eb)](#)
 [![.NET 11](https://img.shields.io/badge/.NET-11%20%7C%20C%23%2015-512bd4)](#环境准备推荐-mise-零污染管理)
 [![AwAUI](https://img.shields.io/badge/AwAUI-0.4.4%20GPU%20RHI-0f766e)](#核心架构与-v42-亮点)
 [![AwA.Arc](https://img.shields.io/badge/AwA.Arc-0.4.2-7c3aed)](#核心架构与-v42-亮点)
 [![Single File](https://img.shields.io/badge/NativeAOT-~35MB%20零依赖单文件-059669)](#发布打包windows)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20arm64-0284c7)](#快速开发验证与发布打包)
+[![Linux.do](https://img.shields.io/badge/社区-Linux.do-2563eb)](https://linux.do)
+[![抄了么联盟](https://img.shields.io/badge/联盟-抄了么%20(Chaoleme--Studio)-f59e0b)](https://github.com/Chaoleme-Studio)
 
 > 基于 **`.NET 11` / `C# 15` + `AwAUI 0.4.4`（纯 C# GPU 自绘，无 WebView2）+ `AwA.Arc 0.4.2`** 的《英雄联盟》本地桌面伴侣。  
 > 真正**零依赖、~35 MB 单文件原生 NativeAOT 可执行程序**，双击即用，不读内存、不注入、不修改任何客户端文件。
@@ -14,7 +16,7 @@
 >
 > | 分支 | 技术栈 | 版本 | 状态 |
 > | :--- | :--- | :--- | :--- |
-> | `main` | .NET 11 / C# 15 + AwAUI 0.4.4 | **v4.2.0** | 当前主线（Active） |
+> | `main` | .NET 11 / C# 15 + AwAUI 0.4.4 | **v4.2.1** | 当前主线（Active） |
 > | `zig-v3.2.0` | Zig 0.16 + Native SDK + Vue 3 | **v3.2.0** | 冻结归档 |
 > | `rust-v2.0.0` | Rust + Tauri 2 + Vue 3 | **v2.0.0** | 冻结归档（导入自 `LOL-desktop@1b852c2`，已移除原私钥） |
 >
@@ -22,7 +24,7 @@
 
 ---
 
-## 界面预览（v4.2.0 实拍）
+## 界面预览（v4.2.1 实拍）
 
 > 以下截图均来自应用内置 `--fixture` 演示模式实拍（无需启动游戏客户端即可复现）。
 
@@ -69,7 +71,9 @@ Plan B 统一 `1px` 细边 + 浮动圆角胶囊指示条，单行 Top 3 常用�
 ![AI 复盘配置](docs/screenshots/08-settings-ai.png)
 ![关于与本地存储统计](docs/screenshots/07-settings-about.png)
 
-BYOK 本地直连（默认已迁移至官方 **`deepseek-flash`**，支持 OpenAI / Gemini / Ollama / 自定义，旧配置中的 `deepseek-chat` 自动升级）；「关于与更新」页签内置实时文件与 SQLite 分类占用统计（含 `-wal` / `-shm`、空闲页与一键复制路径）。
+BYOK 本地直连（默认已迁移至官方 **`deepseek-flash`**，支持 OpenAI / Gemini / Ollama / 自定义，旧配置中的 `deepseek-chat` 自动升级）。  
+**AI 分析使用入口**：`设置 → AI 与隐私` 开启并保存 API Key → **`战绩页` → 点击展开任意一场对局（或首页/对局抽屉展开对局明细）→ 往下滚动到 `.rofl 回放` 条下方 → 切换至「AI 教练」页签** 即可流式生成复盘报告。  
+「关于与更新」页签内置实时文件与 SQLite 分类占用统计（含 `-wal` / `-shm`、空闲页与一键复制路径）。
 
 ---
 
@@ -133,16 +137,19 @@ dotnet run --project src/LolDesktop.App/LolDesktop.App.csproj -- --fixture
 
 ```powershell
 pwsh -NoProfile -File scripts/package-release.ps1
-# 输出：dist/LolDesktop-4.2.0-win-x64.exe 与 dist/LolDesktop-4.2.0-win-x64.exe.sha256
+# 输出：dist/LolDesktop-4.2.1-win-x64.exe 与 dist/LolDesktop-4.2.1-win-x64.exe.sha256
 ```
 
 ---
 
-## 产品边界与致谢
+## 产品边界、社区与致谢
 
 - **只使用官方只读接口**（LCU、Live Client Data `127.0.0.1:2999`、Riot Client、SGP、OP.GG、CommunityDragon），绝不读游戏内存、不注入、不修改任何客户端文件。
 - **本机对局录制默认关闭**；局号严格取自 `/lol-gameflow/v1/session`；`retentionDays == 0` 表示永久保留。
-- 致谢：`LOL-desktop-native`、`OpenCap`、`rank-analysis`、`LeagueAkari`、`Seraphine`。
+- **社区与组织**：
+  - **[Linux.do](https://linux.do)** — 真诚、友善、团结、专业的开发者社区，感谢各位佬友的反馈与交流。
+  - **[抄了么联盟 · Chaoleme-Studio](https://github.com/Chaoleme-Studio)** — *想借就借，不问就借，上来就借*；本仓库已归入该组织统一维护。
+- **开源致谢**：`LOL-desktop-native`、`OpenCap`、`rank-analysis`、`LeagueAkari`、`Seraphine`。
 
 ## 许可证
 

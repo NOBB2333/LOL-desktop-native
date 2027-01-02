@@ -111,8 +111,8 @@ public interface ILolBackend : IDisposable
     Task<ClientActionResult> Create5v5PracticeToolAsync(string? lobbyName = null, CancellationToken ct = default);
     Task<IReadOnlyList<InhousePlayerEntry>> GetInhouseRosterAsync(CancellationToken ct = default);
     bool IsStreamingAppRunning();
-    AiCoachReport? GetCachedAiCoachReport(long gameId, string? subjectPuuid = null);
-    Task<AiCoachReport> GenerateAiCoachReportAsync(long gameId, string? subjectPuuid = null, Action<string>? onDelta = null, bool forceRefresh = false, CancellationToken ct = default);
+    AiCoachReport? GetCachedAiCoachReport(long gameId, string? subjectPuuid = null, string style = "pro");
+    Task<AiCoachReport> GenerateAiCoachReportAsync(long gameId, string? subjectPuuid = null, Action<string>? onDelta = null, bool forceRefresh = false, CancellationToken ct = default, string style = "pro");
     Task<ClimbTrajectoryReport> GetClimbTrajectoryAsync(string? puuid = null, int limitGames = 30, CancellationToken ct = default);
     Task<IReadOnlyList<HighlightBookmark>> GetHighlightBookmarksAsync(long gameId, string? subjectPuuid = null, CancellationToken ct = default);
     Task<string?> GetReplaysDirectoryAsync(CancellationToken ct = default);

@@ -6723,12 +6723,12 @@ public sealed class LiveBackendService : ILolBackend
         return found;
     }
 
-    public AiCoachReport? GetCachedAiCoachReport(long gameId, string? subjectPuuid = null)
+    public AiCoachReport? GetCachedAiCoachReport(long gameId, string? subjectPuuid = null, string style = "pro")
     {
         string focus;
         lock (_stateGate)
             focus = string.IsNullOrWhiteSpace(subjectPuuid) ? (_connection.Puuid ?? "") : subjectPuuid.Trim();
-        return AiCoachClient.GetCached(_db, gameId, focus);
+        return AiCoachClient.GetCached(_db, gameId, focus, style);
     }
 
     public async Task<AiCoachReport> GenerateAiCoachReportAsync(
@@ -6736,17 +6736,19 @@ public sealed class LiveBackendService : ILolBackend
         string? subjectPuuid = null,
         Action<string>? onDelta = null,
         bool forceRefresh = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string style = "pro")
     {
         if (gameId <= 0)
             throw new ArgumentOutOfRangeException(nameof(gameId), "无效的对局 ID");
 
+        string normStyle = AiCoachPromptBuilder.NormalizeStyle(style);
         ConnectionState conn = await EnsureConnectedOrRefreshAsync(ct).ConfigureAwait(false);
         string focus = string.IsNullOrWhiteSpace(subjectPuuid) ? (conn.Puuid ?? "") : subjectPuuid.Trim();
 
         if (!forceRefresh)
         {
-            AiCoachReport? cached = AiCoachClient.GetCached(_db, gameId, focus);
+            AiCoachReport? cached = AiCoachClient.GetCached(_db, gameId, focus, normStyle);
             if (cached is not null)
             {
                 onDelta?.Invoke(cached.MarkdownBody);
@@ -6761,9 +6763,12 @@ public sealed class LiveBackendService : ILolBackend
         MatchReviewReport? review = await GetMatchReviewAsync(gameId, focus, ct).ConfigureAwait(false);
         PostGameRecapModel? recap = await GetPostGameRecapAsync(gameId, focus, null, ct).ConfigureAwait(false);
 
-        string sysPrompt = AiCoachPromptBuilder.BuildSystemPrompt();
-        string brief = AiCoachPromptBuilder.BuildCompactMatchBrief(match, review, recap, timeline);
-        AiCoachReport report = await _aiCoach.GenerateAsync(Config.AiCoach, sysPrompt, brief, gameId, focus, onDelta, ct)
+        IReadOnlyList<DeskPersona>? deskTrio = normStyle == "desk" ? AiCoachPromptBuilder.PickRandomDeskTrio() : null;
+        string sysPrompt = AiCoachPromptBuilder.BuildSystemPrompt(normStyle, deskTrio);
+        string brief = normStyle == "gentle"
+            ? AiCoachPromptBuilder.BuildCompactMatchBrief(match, review, recap, timeline)
+            : AiCoachPromptBuilder.BuildFullMatchBrief(match, review, recap, timeline, focus);
+        AiCoachReport report = await _aiCoach.GenerateAsync(Config.AiCoach, sysPrompt, brief, gameId, focus, onDelta, ct, normStyle)
             .ConfigureAwait(false);
 
         AiCoachClient.SaveCache(_db, report);

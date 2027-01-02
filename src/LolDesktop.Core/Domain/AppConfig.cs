@@ -140,6 +140,7 @@ public sealed class AiCoachConfig
     public string BaseUrl { get; set; } = "https://api.deepseek.com";
     public string ApiKey { get; set; } = "";
     public string Model { get; set; } = "deepseek-flash";
+    public string DefaultStyle { get; set; } = "report";
     public string Language { get; set; } = "zh-CN";
 }
 
@@ -279,6 +280,16 @@ public static class AppConfigDefaults
              string.Equals(config.AiCoach.Model?.Trim(), "deepseek-reasoner", StringComparison.OrdinalIgnoreCase)))
         {
             config.AiCoach.Model = "deepseek-flash";
+            changed = true;
+        }
+        if (config.AiCoach.DefaultStyle is "pro" or "blame")
+        {
+            config.AiCoach.DefaultStyle = "report";
+            changed = true;
+        }
+        else if (config.AiCoach.DefaultStyle is "comedy" or "lpl")
+        {
+            config.AiCoach.DefaultStyle = "desk";
             changed = true;
         }
         if (config.StatusMessagePresets is null) { config.StatusMessagePresets = CreateDefaultStatusMessagePresets(); changed = true; }

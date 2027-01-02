@@ -3,6 +3,7 @@ using System.Text;
 using AwA.Arc;
 using AwAUI.UI;
 using LolDesktop.Core.Domain;
+using LolDesktop.Core.Logic.Analytics;
 using LolDesktop.Services;
 
 namespace LolDesktop.App.Shell.Components;
@@ -45,10 +46,14 @@ public sealed partial class AiCoachPanel : Component
     }
 
     private readonly State<AiCoachReport?> _report = new((AiCoachReport?)null);
+    private readonly State<string> _style = new(AiCoachPromptBuilder.DefaultStyle);
     private readonly State<string> _streamText = new("");
     private readonly State<bool> _streaming = new(false);
     private readonly State<string?> _error = new((string?)null);
     private readonly State<string?> _statusNote = new((string?)null);
+
+    private static readonly List<SegmentedOption> StyleOptions =
+        AiCoachPromptBuilder.Styles.Select(s => new SegmentedOption(s.Id, s.Label)).ToList();
 
     private readonly object _streamLock = new();
     private readonly StringBuilder _streamBuffer = new();
@@ -58,11 +63,21 @@ public sealed partial class AiCoachPanel : Component
     private string _loadedKey = "";
     private bool _mounted;
 
-    private string CurrentKey() => $"{GameId}|{SubjectPuuid ?? ""}";
+    private string CurrentKey() => $"{GameId}|{SubjectPuuid ?? ""}|{AiCoachPromptBuilder.NormalizeStyle(_style.Peek())}";
 
     protected override void OnMount()
     {
         _mounted = true;
+        string cfgStyle = AiCoachPromptBuilder.NormalizeStyle(Backend?.Config.AiCoach?.DefaultStyle);
+        _style.Value = cfgStyle;
+        ResetAndPeekCache();
+    }
+
+    private void OnStyleChanged(string nextStyle)
+    {
+        string norm = AiCoachPromptBuilder.NormalizeStyle(nextStyle);
+        if (string.Equals(_style.Peek(), norm, StringComparison.Ordinal)) return;
+        _style.Value = norm;
         ResetAndPeekCache();
     }
 
@@ -91,7 +106,7 @@ public sealed partial class AiCoachPanel : Component
         AiCoachReport? cached = null;
         try
         {
-            cached = Backend.GetCachedAiCoachReport(GameId, SubjectPuuid);
+            cached = Backend.GetCachedAiCoachReport(GameId, SubjectPuuid, _style.Peek());
         }
         catch { }
 
@@ -138,6 +153,7 @@ public sealed partial class AiCoachPanel : Component
 
         long gid = GameId;
         string? subj = SubjectPuuid;
+        string activeStyle = AiCoachPromptBuilder.NormalizeStyle(_style.Peek());
         ILolBackend backend = Backend;
         string key = CurrentKey();
 
@@ -171,7 +187,7 @@ public sealed partial class AiCoachPanel : Component
             try
             {
                 AiCoachReport report = await backend
-                    .GenerateAiCoachReportAsync(gid, subj, OnDelta, forceRefresh, cts.Token)
+                    .GenerateAiCoachReportAsync(gid, subj, OnDelta, forceRefresh, cts.Token, activeStyle)
                     .ConfigureAwait(false);
 
                 UiDispatcher.Post(() =>
@@ -258,6 +274,8 @@ public sealed partial class AiCoachPanel : Component
     protected override Node Build()
     {
         AiCoachReport? report = _report.Value;
+        string activeStyle = AiCoachPromptBuilder.NormalizeStyle(_style.Value);
+        AiCoachStyleOption styleMeta = AiCoachPromptBuilder.GetStyleOption(activeStyle);
         string markdown = _streamText.Value;
         bool streaming = _streaming.Value;
         string? error = _error.Value;
@@ -293,7 +311,9 @@ public sealed partial class AiCoachPanel : Component
                 Children =
                 [
                     new Icon(report is not null || hasContent ? ArcIcons.RefreshCw : ArcIcons.Sparkles) { Size = "12px" },
-                    new Text(report is not null || hasContent ? "重新生成" : "生成 AI 深度复盘")
+                    new Text(report is not null || hasContent
+                        ? (AiCoachPromptBuilder.NormalizeStyle(_style.Peek()) == "desk" ? "换一组嘉宾" : "重新生成")
+                        : (AiCoachPromptBuilder.NormalizeStyle(_style.Peek()) == "desk" ? "随机 3 位解说开聊" : "生成深度分析报告"))
                 ]
             });
         }
@@ -332,6 +352,21 @@ public sealed partial class AiCoachPanel : Component
                 [
                     new Div { Class = "lol-row-wrap min-w-0 lol-grow", Children = new NodeList(headerMeta) },
                     new Div { Class = "lol-row-tight shrink-0", Children = new NodeList(actions) }
+                ]
+            },
+            new Div
+            {
+                Class = "lol-row-between flex-wrap gap-2 px-3 py-1.5",
+                Children =
+                [
+                    new SegmentedControl
+                    {
+                        Size = ControlSize.Small,
+                        Options = StyleOptions,
+                        Value = activeStyle,
+                        ValueChanged = OnStyleChanged
+                    },
+                    new Text(styleMeta.Description) { Class = "lol-caption" }
                 ]
             }
         };

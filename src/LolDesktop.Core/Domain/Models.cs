@@ -24,7 +24,7 @@ public enum AccountPresence
 
 public static class DomainConstants
 {
-    public const string AppVersion = "4.2.0";
+    public const string AppVersion = "4.2.1";
     public const string AppName = "桌上英雄联盟";
     public const string AppId = "com.nobb2333.lol-desktop-awaui";
     public const string DataDirName = "lol-desktop-awaui";

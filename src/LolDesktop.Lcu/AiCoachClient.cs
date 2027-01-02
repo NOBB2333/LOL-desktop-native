@@ -40,13 +40,16 @@ public sealed class AiCoachClient : IDisposable
             };
     }
 
-    public static string BuildCacheKey(long gameId, string subjectPuuid) =>
-        $"{gameId}:{(subjectPuuid ?? "").Trim().ToLowerInvariant()}";
+    public static string BuildCacheKey(long gameId, string subjectPuuid, string style = "pro") =>
+        $"{gameId}:{(subjectPuuid ?? "").Trim().ToLowerInvariant()}:{LolDesktop.Core.Logic.Analytics.AiCoachPromptBuilder.NormalizeStyle(style)}";
 
-    public static AiCoachReport? GetCached(LolDatabase db, long gameId, string subjectPuuid)
+    public static AiCoachReport? GetCached(LolDatabase db, long gameId, string subjectPuuid, string style = "pro")
     {
         ArgumentNullException.ThrowIfNull(db);
-        string? raw = db.Get(CacheKind, BuildCacheKey(gameId, subjectPuuid));
+        string normStyle = LolDesktop.Core.Logic.Analytics.AiCoachPromptBuilder.NormalizeStyle(style);
+        string? raw = db.Get(CacheKind, BuildCacheKey(gameId, subjectPuuid, normStyle));
+        if (string.IsNullOrWhiteSpace(raw) && normStyle == "gentle")
+            raw = db.Get(CacheKind, $"{gameId}:{(subjectPuuid ?? "").Trim().ToLowerInvariant()}");
         if (string.IsNullOrWhiteSpace(raw)) return null;
         try
         {
@@ -63,7 +66,7 @@ public sealed class AiCoachClient : IDisposable
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(report);
         string json = JsonSerializer.Serialize(report, LolJsonContext.Default.AiCoachReport);
-        db.Put(CacheKind, BuildCacheKey(report.GameId, report.SubjectPuuid), json);
+        db.Put(CacheKind, BuildCacheKey(report.GameId, report.SubjectPuuid, report.Style), json);
     }
 
     public async Task<AiCoachReport> GenerateAsync(
@@ -73,7 +76,8 @@ public sealed class AiCoachClient : IDisposable
         long gameId,
         string subjectPuuid,
         Action<string>? onDelta = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string style = "pro")
     {
         ArgumentNullException.ThrowIfNull(config);
         string provider = NormalizeProvider(config.Provider);
@@ -103,7 +107,8 @@ public sealed class AiCoachClient : IDisposable
                 model,
                 markdown.Trim(),
                 DateTimeOffset.UtcNow.ToString("O"),
-                userBrief.Length);
+                userBrief.Length,
+                LolDesktop.Core.Logic.Analytics.AiCoachPromptBuilder.NormalizeStyle(style));
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeoutCts.IsCancellationRequested)
         {

@@ -269,6 +269,13 @@
                             </div>
                             <text class="lol-caption pl-24">DeepSeek 已下线 deepseek-chat，默认使用 deepseek-flash（也可填 deepseek-v4-pro）。保存后在「战绩 → 展开任意对局 → AI 教练」页签即可流式生成复盘。</text>
                             <div class="lol-row-between gap-4">
+                                <text class="lol-caption lol-nowrap shrink-0 w-20">默认风格</text>
+                                <SegmentedControl Size="ControlSize.Small"
+                                                  Options="@_aiStyleOptions"
+                                                  Value="@_aiStyle.Value"
+                                                  ValueChanged="@(v => _aiStyle.Value = v)" />
+                            </div>
+                            <div class="lol-row-between gap-4">
                                 <text class="lol-caption lol-nowrap shrink-0 w-20">API Key</text>
                                 <PasswordField Value="@_aiApiKey.Value"
                                                ValueChanged="@(v => _aiApiKey.Value = v)"
@@ -476,6 +483,7 @@
     private readonly State<string> _aiProvider = new("deepseek");
     private readonly State<string> _aiBaseUrl = new("https://api.deepseek.com");
     private readonly State<string> _aiModel = new("deepseek-flash");
+    private readonly State<string> _aiStyle = new(LolDesktop.Core.Logic.Analytics.AiCoachPromptBuilder.DefaultStyle);
     private readonly State<string> _aiApiKey = new("");
     private readonly State<LolDesktop.Core.Storage.StorageUsageReport?> _storageReport = new((LolDesktop.Core.Storage.StorageUsageReport?)null);
     private readonly State<bool> _storageLoading = new(false);
@@ -503,6 +511,9 @@
         new("ollama", "Ollama (本地)"),
         new("custom", "自定义")
     ];
+
+    private static readonly List<SegmentedOption> _aiStyleOptions =
+        LolDesktop.Core.Logic.Analytics.AiCoachPromptBuilder.Styles.Select(s => new SegmentedOption(s.Id, s.Label)).ToList();
 
     private static readonly DataPathRow[] _dataPaths =
     [
@@ -623,6 +634,7 @@
         _aiProvider.Value = string.IsNullOrWhiteSpace(ai.Provider) ? "deepseek" : ai.Provider;
         _aiBaseUrl.Value = ai.BaseUrl ?? "";
         _aiModel.Value = ai.Model ?? "";
+        _aiStyle.Value = LolDesktop.Core.Logic.Analytics.AiCoachPromptBuilder.NormalizeStyle(ai.DefaultStyle);
         _aiApiKey.Value = ai.ApiKey ?? "";
     }
 
@@ -661,6 +673,7 @@
             c.AiCoach.Provider = _aiProvider.Peek();
             c.AiCoach.BaseUrl = _aiBaseUrl.Peek().Trim();
             c.AiCoach.Model = _aiModel.Peek().Trim();
+            c.AiCoach.DefaultStyle = LolDesktop.Core.Logic.Analytics.AiCoachPromptBuilder.NormalizeStyle(_aiStyle.Peek());
             c.AiCoach.ApiKey = _aiApiKey.Peek().Trim();
         });
         _aiDraftSyncedRev = State.StateRev.Peek();

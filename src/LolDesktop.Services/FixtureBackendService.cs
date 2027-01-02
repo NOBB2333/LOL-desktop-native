@@ -871,10 +871,11 @@ public sealed class FixtureBackendService : ILolBackend
 
     public bool IsStreamingAppRunning() => false;
 
-    public AiCoachReport? GetCachedAiCoachReport(long gameId, string? subjectPuuid = null)
+    public AiCoachReport? GetCachedAiCoachReport(long gameId, string? subjectPuuid = null, string style = "pro")
     {
         string focus = string.IsNullOrWhiteSpace(subjectPuuid) ? "fixture-ally-2" : subjectPuuid.Trim();
-        string key = AiCoachClient.BuildCacheKey(gameId, focus);
+        string norm = AiCoachPromptBuilder.NormalizeStyle(style);
+        string key = AiCoachClient.BuildCacheKey(gameId, focus, norm);
         return _fixtureAiCoachCache.TryGetValue(key, out AiCoachReport? cached) ? cached : null;
     }
 
@@ -883,20 +884,24 @@ public sealed class FixtureBackendService : ILolBackend
         string? subjectPuuid = null,
         Action<string>? onDelta = null,
         bool forceRefresh = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string style = "pro")
     {
         string focus = string.IsNullOrWhiteSpace(subjectPuuid) ? "fixture-ally-2" : subjectPuuid.Trim();
-        string key = AiCoachClient.BuildCacheKey(gameId, focus);
+        string norm = AiCoachPromptBuilder.NormalizeStyle(style);
+        string key = AiCoachClient.BuildCacheKey(gameId, focus, norm);
         if (!forceRefresh && _fixtureAiCoachCache.TryGetValue(key, out AiCoachReport? cached))
         {
             onDelta?.Invoke(cached.MarkdownBody);
             return cached;
         }
 
-        AiCoachReport sample = FixtureDataProvider.CreateSampleAiCoachReport(gameId) with
+        IReadOnlyList<DeskPersona>? trio = norm == "desk" ? AiCoachPromptBuilder.PickRandomDeskTrio() : null;
+        AiCoachReport sample = FixtureDataProvider.CreateSampleAiCoachReport(gameId, norm, trio) with
         {
             SubjectPuuid = focus,
-            CreatedAtUtc = DateTimeOffset.UtcNow.ToString("O")
+            CreatedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
+            Style = norm
         };
 
         if (onDelta is not null)

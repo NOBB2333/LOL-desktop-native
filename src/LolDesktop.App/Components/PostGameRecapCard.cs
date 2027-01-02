@@ -479,28 +479,19 @@ public sealed partial class PostGameRecapCard : Component
         string resultText = recap.Win ? "胜利" : "失败";
         string durText = FormatUtils.ClockOf(recap.DurationSeconds);
 
-        var pills = new List<Node>(4)
-        {
-            new Div
-            {
-                Class = recap.Win ? "lol-pill lol-pill-win" : "lol-pill lol-pill-red",
-                Children = [new Text($"KDA {recap.Kda:F2}") { Class = "lol-mono" }]
-            }
-        };
-        if (recap.PerformanceScore.HasValue)
-        {
-            pills.Add(new Div
-            {
-                Class = "lol-pill lol-pill-accent",
-                Children = [new Text($"表现分 {recap.PerformanceScore.Value:0.#}") { Class = "lol-mono" }]
-            });
-        }
+        double scoreVal = recap.PerformanceScore ?? 55.0;
+        string grade = scoreVal >= 86 ? "S+" : scoreVal >= 76 ? "S" : scoreVal >= 66 ? "A" : scoreVal >= 54 ? "B" : "C";
+        string scoreCls = scoreVal >= 70 ? "lol-recap-score-num lol-mono lol-win"
+            : scoreVal >= 50 ? "lol-recap-score-num lol-mono lol-accent"
+            : "lol-recap-score-num lol-mono lol-red";
+
+        var metaPills = new List<Node>(4);
         if (recap.LpDelta is { } lp)
         {
-            pills.Add(new Div
+            metaPills.Add(new Div
             {
                 Class = lp >= 0 ? "lol-pill lol-pill-win" : "lol-pill lol-pill-red",
-                Children = [new Text($"LP {(lp > 0 ? $"+{lp}" : lp.ToString(CultureInfo.InvariantCulture))}") { Class = "lol-mono" }]
+                Children = [new Text($"胜点变动 {(lp > 0 ? $"+{lp}" : lp.ToString(CultureInfo.InvariantCulture))} LP") { Class = "lol-mono" }]
             });
         }
         if (recap.EstimatedMmr.HasValue)
@@ -508,50 +499,109 @@ public sealed partial class PostGameRecapCard : Component
             string mmrSuffix = recap.MmrDelta is { } md
                 ? $" ({(md > 0 ? $"+{md}" : md.ToString(CultureInfo.InvariantCulture))})"
                 : "";
-            pills.Add(new Div
+            metaPills.Add(new Div
+            {
+                Class = "lol-pill lol-pill-accent",
+                Children = [new Text($"估算隐藏分 {recap.EstimatedMmr.Value}{mmrSuffix}") { Class = "lol-mono" }]
+            });
+        }
+        if (!string.IsNullOrWhiteSpace(recap.RankText))
+        {
+            metaPills.Add(new Div
             {
                 Class = "lol-pill",
-                Children = [new Text($"MMR {recap.EstimatedMmr.Value}{mmrSuffix}") { Class = "lol-mono" }]
+                Children = [new Text(recap.RankText)]
             });
         }
 
+        // 2x3 readable KPI tile grid replacing abstract 0-axis numbers at a glance
+        static Node KpiTile(string label, string value, string sub, string toneCls) => new Div
+        {
+            Key = $"rc-kpi-{label}",
+            Class = "lol-recap-kpi",
+            Children =
+            [
+                new Text(label) { Class = "lol-caption" },
+                new Text(value) { Class = $"lol-recap-kpi-val lol-mono {toneCls}" },
+                new Text(sub) { Class = "lol-caption lol-mono" }
+            ]
+        };
+
+        DivergingMetricBar? FindBar(string key) => recap.DivergingBars.FirstOrDefault(x => x.Key == key);
+        string StatusText(DivergingMetricBar? b) => b?.Tone switch
+        {
+            "positive" => "高于同位置",
+            "negative" => "低于同位置",
+            _ => "正常区间"
+        };
+        string ToneClass(DivergingMetricBar? b) => b?.Tone switch
+        {
+            "positive" => "lol-win",
+            "negative" => "lol-red",
+            _ => ""
+        };
+
+        DivergingMetricBar? kdaBar = FindBar("kda");
+        DivergingMetricBar? dmgBar = FindBar("damageShare");
+        DivergingMetricBar? kpBar = FindBar("kp");
+        DivergingMetricBar? csBar = FindBar("csPerMin");
+        DivergingMetricBar? visBar = FindBar("vision");
+        DivergingMetricBar? goldBar = FindBar("goldPerMin");
+
+        var kpiGrid = new Div
+        {
+            Class = "lol-recap-kpi-grid",
+            Children =
+            [
+                KpiTile("KDA 战损比", $"{recap.Kda:F2}", $"{recap.Kills}/{recap.Deaths}/{recap.Assists} · {StatusText(kdaBar)}", ToneClass(kdaBar)),
+                KpiTile("伤害占比", $"{recap.DamageShare * 100.0:0}%", dmgBar is not null ? $"参考 {dmgBar.BenchmarkText}" : "团队输出占比", ToneClass(dmgBar)),
+                KpiTile("参团率", kpBar?.ValueText ?? "—", kpBar is not null ? $"参考 {kpBar.BenchmarkText}" : "—", ToneClass(kpBar)),
+                KpiTile("分均补刀", $"{recap.CsPerMin:F1}", $"总补刀 {recap.Cs}", ToneClass(csBar)),
+                KpiTile("总经济", $"{recap.GoldEarned / 1000.0:F1}k", goldBar is not null ? $"分均 {goldBar.ValueText}" : "—", ToneClass(goldBar)),
+                KpiTile("视野得分", $"{recap.VisionScore}", visBar is not null ? $"分均 {visBar.ValueText}" : "—", ToneClass(visBar))
+            ]
+        };
+
+        // Intuitive left-to-right progress bars with a benchmark tick mark at 55%
         var barNodes = new List<Node>(recap.DivergingBars.Count);
         for (int i = 0; i < recap.DivergingBars.Count; i++)
         {
             DivergingMetricBar b = recap.DivergingBars[i];
             double d = Math.Clamp(b.NormalizedDelta, -1.0, 1.0);
-            double halfPct = Math.Abs(d) * 50.0;
-            bool isPos = d >= 0.01;
-            bool isNeg = d <= -0.01;
-            string fillStyle = isPos
-                ? string.Create(CultureInfo.InvariantCulture, $"left:50%;width:{Math.Max(2.0, halfPct):F1}%;background:var(--lol-win);")
-                : isNeg
-                    ? string.Create(CultureInfo.InvariantCulture, $"left:{Math.Max(0.0, 50.0 - Math.Max(2.0, halfPct)):F1}%;width:{Math.Max(2.0, halfPct):F1}%;background:var(--lol-red);")
-                    : "left:49%;width:2%;background:var(--arc-text-muted);";
+            double fillPct = Math.Clamp(55.0 + d * 42.0, 8.0, 100.0);
+            string fillColor = b.Tone == "positive" ? "var(--lol-win)" : b.Tone == "negative" ? "var(--lol-red)" : "var(--lol-accent)";
+            string valCls = b.Tone == "positive" ? "lol-win lol-mono text-xs font-semibold"
+                : b.Tone == "negative" ? "lol-red lol-mono text-xs font-semibold"
+                : "lol-caption lol-mono font-semibold";
+            string statusLbl = StatusText(b);
 
             barNodes.Add(new Div
             {
                 Key = $"dv-{i}-{b.Key}",
-                Class = "lol-diverging-row",
+                Class = "lol-recap-bar-row",
                 Children =
                 [
                     new Text(b.Label) { Class = "lol-diverging-label" },
                     new Div
                     {
-                        Class = "lol-diverging-track",
+                        Class = "lol-recap-bar-track",
                         Children =
                         [
-                            new Div { Class = "lol-diverging-axis" },
-                            new Div { Class = "lol-diverging-fill", Style = fillStyle }
+                            new Div { Class = "lol-recap-bar-mark" },
+                            new Div
+                            {
+                                Class = "lol-recap-bar-fill",
+                                Style = string.Create(CultureInfo.InvariantCulture, $"width:{fillPct:F1}%;background:{fillColor};")
+                            }
                         ]
                     },
                     new Div
                     {
-                        Class = "lol-diverging-val",
+                        Class = "lol-row-between gap-2 min-w-0",
                         Children =
                         [
-                            new Text(b.ValueText) { Class = isPos ? "lol-win lol-mono text-xs" : isNeg ? "lol-red lol-mono text-xs" : "lol-caption lol-mono" },
-                            new Text(b.BenchmarkText) { Class = "lol-caption lol-mono", Style = "font-size:10px;" }
+                            new Text(b.ValueText) { Class = valCls },
+                            new Text($"{statusLbl}") { Class = "lol-caption lol-nowrap" }
                         ]
                     }
                 ]
@@ -575,7 +625,7 @@ public sealed partial class PostGameRecapCard : Component
         {
             new AwA.Arc.Switch
             {
-                Label = "隐藏召唤师名",
+                Label = "截图隐藏昵称",
                 Checked = hideName,
                 CheckedChanged = v => _hideName.Value = v
             },
@@ -588,13 +638,13 @@ public sealed partial class PostGameRecapCard : Component
                 Children =
                 [
                     new Icon(ArcIcons.Download) { Size = "13px" },
-                    new Text(_exporting.Value ? "正在导出…" : "导出 1080×1440 PNG 分享图")
+                    new Text(_exporting.Value ? "正在导出…" : "保存长图分享 (PNG)")
                 ]
             }
         };
 
         string? exported = _exportedPath.Value;
-        var children = new List<Node>(6)
+        var children = new List<Node>(7)
         {
             new Div
             {
@@ -619,8 +669,7 @@ public sealed partial class PostGameRecapCard : Component
                                         [
                                             new Text(resultText) { Class = recap.Win ? "lol-win lol-h1" : "lol-red lol-h1" },
                                             new Text(recap.ChampionName) { Class = "lol-h2" },
-                                            new Div { Class = "lol-tag", Children = [new Text(FormatUtils.PositionLabel(recap.Position))] },
-                                            new Div { Class = "lol-tag lol-tag-accent", Children = [new Text("仅本人视角")] }
+                                            new Div { Class = "lol-tag", Children = [new Text(FormatUtils.PositionLabel(recap.Position))] }
                                         ]
                                     },
                                     new Text($"{displayPlayer} · {recap.QueueName} · {durText}") { Class = "lol-caption lol-truncate" },
@@ -629,27 +678,39 @@ public sealed partial class PostGameRecapCard : Component
                             }
                         ]
                     },
+                    recap.PerformanceScore.HasValue
+                        ? new Div
+                        {
+                            Class = "lol-recap-score-box",
+                            Children =
+                            [
+                                new Text(grade) { Class = scoreCls },
+                                new Text($"{recap.PerformanceScore.Value:0.#} 分") { Class = "lol-caption lol-mono" }
+                            ]
+                        }
+                        : new Div(),
                     OnClose is { } closeCb
                         ? new AwA.Arc.Button { Variant = ButtonVariant.Ghost, Size = ControlSize.Small, OnClick = _ => closeCb(), Children = [new Icon(ArcIcons.X) { Size = "15px" }] }
                         : new Div()
                 ]
             },
-            new Div { Class = "lol-row-wrap", Children = new NodeList(pills) },
+            metaPills.Count > 0 ? new Div { Class = "lol-row-wrap", Children = new NodeList(metaPills) } : new Div(),
+            kpiGrid,
             new Div
             {
-                Class = "lol-panel-muted gap-1.5",
+                Class = "lol-panel-muted gap-2",
                 Children =
                 [
                     new Div
                     {
-                        Class = "lol-row-between",
+                        Class = "lol-row-between flex-wrap gap-1",
                         Children =
                         [
-                            new Text("7 维双向发散柱状图（以 0 为中心）") { Class = "lol-h3" },
-                            new Text("← 低于基准  |  高于基准 →") { Class = "lol-caption" }
+                            new Text("同位置表现对比") { Class = "lol-h3" },
+                            new Text("竖线为同位置参考均值 · 向右越强") { Class = "lol-caption" }
                         ]
                     },
-                    new Div { Class = "lol-col gap-1.5", Children = new NodeList(barNodes) }
+                    new Div { Class = "lol-col gap-2", Children = new NodeList(barNodes) }
                 ]
             }
         };
@@ -658,8 +719,12 @@ public sealed partial class PostGameRecapCard : Component
         {
             children.Add(new Div
             {
-                Class = "lol-col gap-1",
-                Children = new NodeList(headlineNodes)
+                Class = "lol-col gap-1.5",
+                Children =
+                [
+                    new Text("本局小结") { Class = "lol-h3" },
+                    ..headlineNodes
+                ]
             });
         }
 
@@ -669,7 +734,7 @@ public sealed partial class PostGameRecapCard : Component
             Children =
             [
                 new Div { Class = "lol-row-wrap", Children = new NodeList(footerActions) },
-                new Text("仅含本人客观数据，不展示队友/对手姓名") { Class = "lol-caption" }
+                new Text("适合发给朋友或存作个人战绩卡") { Class = "lol-caption" }
             ]
         });
 

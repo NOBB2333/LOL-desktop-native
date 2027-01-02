@@ -25,7 +25,7 @@
 }
 
 .lol-page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.lol-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.lol-scroll { flex: 1; min-width: 0; min-height: 0; max-height: 100%; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .lol-page-pad { padding: 16px 20px 32px 20px; display: flex; flex-direction: column; gap: 14px; }
 .lol-page-pad > * { flex-shrink: 0; }
 .lol-grow { flex: 1; min-width: 0; min-height: 0; }
@@ -948,58 +948,78 @@
   box-shadow: 0 1px 2px oklch(0.1 0 0 / 0.35);
 }
 
-/* Post-Game Self-Only Recap Card & Diverging Bars (#5) */
+/* Post-Game Self-Only Recap Card (Redesigned — generous width, readable KPIs, natural height) */
 .lol-recap-modal {
-  width: 680px; max-width: 94vw; max-height: 90vh;
+  width: 780px; max-width: 94vw; max-height: 92vh;
 }
 .lol-recap-card {
-  display: flex; flex-direction: column; gap: 12px;
+  display: flex; flex-direction: column; gap: 14px;
 }
 .lol-recap-hero {
   position: relative;
-  display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 12px 14px;
+  display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 14px;
+  padding: 14px 16px;
   border-radius: var(--lol-r-lg);
   border: 1px solid var(--lol-border);
 }
 .lol-recap-win { background: var(--lol-win-soft); border-color: var(--lol-win-border); }
 .lol-recap-loss { background: var(--lol-red-soft); border-color: var(--lol-red-border); }
-.lol-diverging-row {
+.lol-recap-score-box {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  min-width: 74px; padding: 6px 12px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-surface-2);
+  border: 1px solid var(--lol-border-subtle);
+  flex-shrink: 0;
+}
+.lol-recap-score-num {
+  font-size: 22px; font-weight: 800; line-height: 1.05;
+}
+.lol-recap-kpi-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+}
+@media (max-width: 640px) {
+  .lol-recap-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.lol-recap-kpi {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 9px 11px;
+  border-radius: var(--lol-r-md);
+  background: var(--lol-surface-2);
+  border: 1px solid var(--lol-border-subtle);
+  min-width: 0;
+}
+.lol-recap-kpi-val {
+  font-size: 18px; font-weight: 700; line-height: 1.15;
+}
+.lol-recap-bar-row {
   display: grid;
-  grid-template-columns: 76px minmax(0, 1fr) 104px;
+  grid-template-columns: 74px minmax(0, 1fr) 152px;
   align-items: center; gap: 10px;
 }
-.lol-diverging-label {
-  font-size: 11.5px; font-weight: 600; color: var(--arc-foreground); white-space: nowrap;
-}
-.lol-diverging-track {
+.lol-recap-bar-track {
   position: relative;
-  height: 14px;
-  border-radius: 5px;
+  height: 10px;
+  border-radius: var(--lol-r-pill);
   background: var(--lol-surface-2);
   border: 1px solid var(--lol-border-subtle);
   overflow: hidden;
 }
-.lol-diverging-axis {
-  position: absolute; top: 0; bottom: 0; left: 50%;
-  width: 1.5px; margin-left: -0.75px;
-  background: var(--lol-border-strong);
-  z-index: 2;
+.lol-recap-bar-mark {
+  position: absolute; top: 0; bottom: 0; left: 55%;
+  width: 1.5px; background: var(--lol-border-strong); z-index: 2;
 }
-.lol-diverging-fill {
-  position: absolute; top: 2px; bottom: 2px;
-  border-radius: 3px;
-  z-index: 1;
+.lol-recap-bar-fill {
+  height: 100%; border-radius: var(--lol-r-pill);
 }
-.lol-diverging-val {
-  display: flex; flex-direction: column; align-items: flex-end; gap: 1px;
-  min-width: 0;
+.lol-diverging-label {
+  font-size: 12px; font-weight: 600; color: var(--arc-foreground); white-space: nowrap;
 }
 .lol-recap-headline {
-  display: flex; flex-direction: row; align-items: center; gap: 7px;
-  padding: 6px 10px;
+  display: flex; flex-direction: row; align-items: center; gap: 8px;
+  padding: 8px 11px;
   border-radius: var(--lol-r-md);
-  background: var(--lol-surface-1);
+  background: var(--lol-surface-2);
   border: 1px solid var(--lol-border-subtle);
 }
 
@@ -1084,13 +1104,11 @@
   border-bottom: 1px solid var(--lol-border-subtle);
 }
 .lol-ai-body {
-  padding: 10px 12px;
+  padding: 14px 16px;
   border-radius: var(--lol-r-md);
   background: var(--lol-surface-2);
   border: 1px solid var(--lol-border-subtle);
-  max-height: 460px;
-  overflow-y: auto;
-  scrollbar-width: thin;
+  /* Natural height — no cramped inner scrollbar! Page scrolls smoothly as report grows. */
 }
 .lol-ai-empty {
   display: flex; flex-direction: column; gap: 5px;

@@ -171,6 +171,45 @@ public sealed class FeatureSuiteV41CoreTests
     }
 
     [Fact]
+    public void AiCoachPromptBuilder_ReportDeskGentleAndRandomTrio()
+    {
+        Assert.Equal(3, AiCoachPromptBuilder.Styles.Count);
+        Assert.Equal("report", AiCoachPromptBuilder.NormalizeStyle("pro"));
+        Assert.Equal("report", AiCoachPromptBuilder.NormalizeStyle("blame"));
+        Assert.Equal("desk", AiCoachPromptBuilder.NormalizeStyle("comedy"));
+        Assert.Equal("desk", AiCoachPromptBuilder.NormalizeStyle("lpl"));
+
+        string reportPrompt = AiCoachPromptBuilder.BuildSystemPrompt("report");
+        Assert.Contains("## 1. 对局综述", reportPrompt, StringComparison.Ordinal);
+        Assert.Contains("## 2. 对线与前期格局", reportPrompt, StringComparison.Ordinal);
+        Assert.Contains("## 6. 下一局行动建议", reportPrompt, StringComparison.Ordinal);
+
+        IReadOnlyList<DeskPersona> trio = AiCoachPromptBuilder.PickRandomDeskTrio(seed: 42);
+        Assert.Equal(3, trio.Count);
+        Assert.Equal(3, trio.Select(p => p.Id).Distinct().Count());
+        string deskPrompt = AiCoachPromptBuilder.BuildSystemPrompt("desk", trio);
+        Assert.All(trio, p => Assert.Contains(p.Name, deskPrompt, StringComparison.Ordinal));
+        Assert.Contains("关键团战回放拆解", deskPrompt, StringComparison.Ordinal);
+
+        Assert.Contains("禁止指责队友", AiCoachPromptBuilder.BuildSystemPrompt("gentle"), StringComparison.Ordinal);
+
+        MatchSummary match = FixtureDataProvider.CreateMatches()[0];
+        MatchTimeline tl = FixtureDataProvider.CreateTimeline(match.GameId);
+        string puuid = match.Participants[2].Puuid;
+        MatchReviewReport review = MatchReviewAnalyzer.Analyze(match, tl, puuid);
+        PostGameRecapModel recap = PostGameRecapEngine.BuildRecap(match, puuid, lpDelta: 21, rankText: "钻石 III", timeline: tl);
+
+        string full = AiCoachPromptBuilder.BuildFullMatchBrief(match, review, recap, tl, puuid);
+        Assert.InRange(full.Length, 400, AiCoachPromptBuilder.MaxFullBriefChars);
+        Assert.Contains("十人完整数据", full, StringComparison.Ordinal);
+        Assert.Contains("五路 14 分钟对线差", full, StringComparison.Ordinal);
+        Assert.Contains("盲僧", full, StringComparison.Ordinal);
+        Assert.Contains("青钢影", full, StringComparison.Ordinal);
+        Assert.DoesNotContain("狐狸收藏家", full, StringComparison.Ordinal); // anonymized by role+champion!
+        Assert.DoesNotContain("松间照", full, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ClimbTrajectoryEngine_ComputesHeatmapTiltAndLobbyBaselineRule()
     {
         IReadOnlyList<MatchSummary> matches = FixtureDataProvider.CreateClimbTrajectoryMatches();
